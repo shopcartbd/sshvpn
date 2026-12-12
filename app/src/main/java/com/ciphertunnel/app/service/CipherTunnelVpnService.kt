@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
@@ -32,6 +34,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import mobile.Mobile
 
@@ -48,21 +51,23 @@ class CipherTunnelVpnService : VpnService() {
         private const val VPN_DNS_IPV4 = "10.0.0.1"
         private const val VPN_CLIENT_IPV6 = "fd00:4354:554e::2"
         private const val TUNNEL_MTU = 1400
+        private const val MAX_RECONNECT_ATTEMPTS = 5
 
         val isRunning = AtomicBoolean(false)
     }
 
     private val shouldRun = AtomicBoolean(false)
     private val cleanupStarted = AtomicBoolean(false)
+    private val reconnectScheduled = AtomicBoolean(false)
+    private val handlingFailure = AtomicBoolean(false)
+    private val reconnectAttempts = AtomicInteger()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var reconnectTask: Runnable? = null
     private val pendingConnections = Collections.synchronizedSet(mutableSetOf<String>())
     private val tcpConnections = ConcurrentHashMap<String, TcpConnection>()
     @Volatile private var handshakeSemaphore = Semaphore(4)
-    private val synExecutor = Executors.newFixedThreadPool(12) { runnable ->
-        Thread(runnable, "cipher-vpn-syn").apply { isDaemon = true }
-    }
-    private val dnsExecutor = Executors.newFixedThreadPool(4) { runnable ->
-        Thread(runnable, "cipher-vpn-dns").apply { isDaemon = true }
-    }
+    @Volatile private var synExecutor = newSynExecutor()
+    @Volatile private var dnsExecutor = newDnsExecutor()
     private val packetWriteLock = Any()
     private val txBytes = AtomicLong()
     private val rxBytes = AtomicLong()
@@ -89,10 +94,13 @@ class CipherTunnelVpnService : VpnService() {
                     START_NOT_STICKY
                 } else if (shouldRun.compareAndSet(false, true)) {
                     activeConfig = config
+                    reconnectAttempts.set(0)
+                    reconnectScheduled.set(false)
+                    handlingFailure.set(false)
                     handshakeSemaphore = Semaphore(
                         when (config.speedMode) {
-                            0 -> 2
-                            2 -> 6
+                            0 -> 1
+                            2 -> 8
                             else -> 4
                         }
                     )
@@ -159,7 +167,6 @@ class CipherTunnelVpnService : VpnService() {
                 TunnelPhase.CONNECTED,
                 "Connected · SSH host key verified. IPv4 TCP and DNS are routed; other UDP/QUIC and IPv6 are blocked."
             )
-
             vpnLoopThread = Thread({ runVpnLoop() }, "cipher-vpn-packet-loop").apply {
                 isDaemon = true
                 start()
@@ -172,7 +179,7 @@ class CipherTunnelVpnService : VpnService() {
             if (shouldRun.get()) {
                 val message = e.message?.take(240)?.ifBlank { null } ?: "Could not start the tunnel."
                 Log.e(TAG, "Connection setup failed: $message")
-                stopWithError(message)
+                if (e is IllegalArgumentException) stopWithError(message) else scheduleReconnect(message)
             }
         }
     }
@@ -240,7 +247,7 @@ class CipherTunnelVpnService : VpnService() {
         } catch (e: Exception) {
             if (shouldRun.get()) {
                 Log.e(TAG, "VPN packet loop stopped: ${e.message}")
-                stopWithError("The VPN packet route stopped unexpectedly. Tap Start to reconnect.")
+                scheduleReconnect("The VPN packet route stopped unexpectedly.")
             }
         } finally {
             vpnOutput = null
@@ -492,13 +499,18 @@ class CipherTunnelVpnService : VpnService() {
         while (shouldRun.get()) {
             try { Thread.sleep(1_000) } catch (_: InterruptedException) { return }
             if (shouldRun.get() && sshTunnelClient?.isConnected() != true) {
-                stopWithError("The SSH tunnel was interrupted. Tap Start to reconnect.")
+                scheduleReconnect("The SSH tunnel was interrupted.")
+                return
+            }
+            if (shouldRun.get() && dnsttClient?.isRunning != true) {
+                scheduleReconnect("The DNSTT transport stopped.")
                 return
             }
             if (shouldRun.get()) {
                 val elapsed = if (connectedAtMillis > 0) {
                     (System.currentTimeMillis() - connectedAtMillis) / 1000
                 } else 0
+                if (elapsed >= 120) reconnectAttempts.set(0)
                 val currentTx = txBytes.get()
                 val currentRx = rxBytes.get()
                 TunnelStatusStore.update(
@@ -595,17 +607,77 @@ class CipherTunnelVpnService : VpnService() {
         TunnelStatusStore.update(TunnelUiState(phase, message))
     }
 
-    private fun disconnectByUser() {
+    private fun scheduleReconnect(reason: String) {
+        if (!shouldRun.get() || !handlingFailure.compareAndSet(false, true)) return
+
+        val attempt = reconnectAttempts.incrementAndGet()
+        if (attempt > MAX_RECONNECT_ATTEMPTS) {
+            handlingFailure.set(false)
+            stopWithError("$reason Automatic retry limit reached. Check the network and server, then retry.")
+            return
+        }
+
         shouldRun.set(false)
         cleanupResources()
         isRunning.set(false)
+        val delaySeconds = (2 shl (attempt - 1)).coerceAtMost(30)
+        val status = "Tunnel interrupted. Retrying in ${delaySeconds}s ($attempt/$MAX_RECONNECT_ATTEMPTS)."
+        updateNotification(status)
+        publish(TunnelPhase.CONNECTING, status)
+        reconnectScheduled.set(true)
+        val task = Runnable {
+            reconnectTask = null
+            if (!reconnectScheduled.compareAndSet(true, false)) return@Runnable
+            val config = activeConfig
+            if (config == null) {
+                handlingFailure.set(false)
+                stopWithError("Saved connection settings are unavailable. Tap Start to reconnect.")
+                return@Runnable
+            }
+
+            cleanupStarted.set(false)
+            synExecutor = newSynExecutor()
+            dnsExecutor = newDnsExecutor()
+            handshakeSemaphore = Semaphore(
+                when (config.speedMode) {
+                    0 -> 1
+                    2 -> 8
+                    else -> 4
+                }
+            )
+            shouldRun.set(true)
+            handlingFailure.set(false)
+            connectThread = Thread({ connect(config) }, "cipher-tunnel-reconnect").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        reconnectTask = task
+        mainHandler.postDelayed(task, TimeUnit.SECONDS.toMillis(delaySeconds))
+    }
+
+    private fun cancelReconnect() {
+        reconnectScheduled.set(false)
+        reconnectTask?.let(mainHandler::removeCallbacks)
+        reconnectTask = null
+    }
+
+    private fun disconnectByUser() {
+        cancelReconnect()
+        shouldRun.set(false)
+        cleanupResources()
+        isRunning.set(false)
+        activeConfig = null
+        reconnectAttempts.set(0)
+        handlingFailure.set(false)
         publish(TunnelPhase.DISCONNECTED, "Disconnected. Your device's normal network route is restored.")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun stopWithError(message: String) {
-        if (!shouldRun.getAndSet(false) && cleanupStarted.get()) return
+        cancelReconnect()
+        shouldRun.set(false)
         Log.e(TAG, message)
         cleanupResources()
         isRunning.set(false)
@@ -632,12 +704,21 @@ class CipherTunnelVpnService : VpnService() {
         releaseWakeLock()
     }
 
+    private fun newSynExecutor() = Executors.newFixedThreadPool(12) { runnable ->
+        Thread(runnable, "cipher-vpn-syn").apply { isDaemon = true }
+    }
+
+    private fun newDnsExecutor() = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "cipher-vpn-dns").apply { isDaemon = true }
+    }
+
     override fun onRevoke() {
         stopWithError("Android revoked the VPN permission. Tap Start to reconnect.")
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        cancelReconnect()
         if (shouldRun.get()) {
             shouldRun.set(false)
             cleanupResources()

@@ -25,6 +25,7 @@ data class DnsProbeResult(
 
 object DnsProbe {
     private val publicResolvers = listOf(
+        "58.145.191.174:53",
         "1.1.1.1:53",
         "8.8.8.8:53",
         "9.9.9.9:53",

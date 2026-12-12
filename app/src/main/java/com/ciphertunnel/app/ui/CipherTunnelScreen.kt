@@ -1,6 +1,8 @@
 package com.ciphertunnel.app.ui
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.data.CredentialVault
 import com.ciphertunnel.app.data.DnsProbe
+import com.ciphertunnel.app.data.ProfileBackup
 import com.ciphertunnel.app.service.TunnelPhase
 import com.ciphertunnel.app.service.TunnelUiState
 import com.ciphertunnel.app.ui.theme.CipherBackground
@@ -90,6 +93,7 @@ import com.ciphertunnel.app.ui.theme.CipherSurface
 import com.ciphertunnel.app.ui.theme.CipherSurfaceRaised
 import com.ciphertunnel.app.ui.theme.CipherText
 import com.ciphertunnel.app.ui.theme.CipherViolet
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -183,6 +187,60 @@ fun CipherTunnelScreen(
         } catch (e: Exception) {
             profileMessage = "Couldn't securely save the profile: ${e.message ?: "storage error"}"
             false
+        }
+    }
+
+    var pendingProfileExport by remember { mutableStateOf<String?>(null) }
+    val exportProfileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val content = pendingProfileExport
+        pendingProfileExport = null
+        if (uri != null && content != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(content)
+                } ?: throw IllegalStateException("Could not open the selected file.")
+                profileMessage = "Profile exported. The SSH password is not included."
+            } catch (e: Exception) {
+                profileMessage = "Couldn't export profile: ${e.message ?: "file access failed"}"
+            }
+        }
+    }
+    val importProfileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val content = ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= 128 * 1024) { "Profile file is too large." }
+                        content.write(buffer, 0, count)
+                    }
+                    content.toByteArray()
+                } ?: throw IllegalStateException("Could not read the selected file.")
+                val backup = ProfileBackup.fromFileContent(String(bytes, Charsets.UTF_8))
+                profileName = backup.profileName
+                dnsAddress = backup.dnsAddress
+                tunnelDomain = backup.tunnelDomain
+                publicKey = backup.publicKey
+                sshHost = backup.sshHost
+                sshPort = backup.sshPort
+                sshFingerprint = backup.sshFingerprint
+                username = backup.username
+                speedMode = backup.speedMode
+                password = ""
+                saveProfile()
+                profileMessage = "Profile imported. Enter the SSH password; passwords are not stored in backups."
+            } catch (e: Exception) {
+                profileMessage = "Couldn't import profile: ${e.message ?: "invalid profile file"}"
+            }
         }
     }
 
@@ -286,7 +344,23 @@ fun CipherTunnelScreen(
                         onProfileNameChange = { profileName = it },
                         tunnelState = tunnelState,
                         onSave = { saveProfile() },
-                        onUseCurrent = { saveProfile() },
+                        onImport = { importProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                        onExport = {
+                            val backup = ProfileBackup(
+                                profileName = profileName,
+                                dnsAddress = dnsAddress,
+                                tunnelDomain = tunnelDomain,
+                                publicKey = publicKey,
+                                sshHost = sshHost,
+                                sshPort = sshPort,
+                                sshFingerprint = sshFingerprint,
+                                username = username,
+                                speedMode = speedMode
+                            )
+                            pendingProfileExport = backup.toJson()
+                            val safeName = profileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "profile" }
+                            exportProfileLauncher.launch("$safeName.rv")
+                        },
                         validationError = validationError
                     )
 
@@ -546,7 +620,7 @@ private fun MainConnectionCard(
 
 @Composable
 private fun SpeedCard(selected: Int, onSelected: (Int) -> Unit) {
-    val modes = listOf("Eco" to "2 flows", "Balanced" to "4 flows", "Fast" to "6 flows")
+    val modes = listOf("Slow" to "1 flow", "Medium" to "4 flows", "Turbo" to "8 flows")
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -584,7 +658,7 @@ private fun SpeedCard(selected: Int, onSelected: (Int) -> Unit) {
                 }
             }
             Text(
-                "Fast mode allows more TCP connections in parallel; actual speed still depends on your network and server.",
+                "This sets concurrent TCP connection setup only; it cannot increase carrier/server bandwidth.",
                 color = CipherMuted,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(top = 9.dp)
@@ -704,9 +778,9 @@ private fun ServerScreen(
 
 @Composable
 private fun PayloadScreen(payload: String, onPayloadChange: (String) -> Unit, sshHost: String, dnsAddress: String) {
-    ScreenTitle("Payload", "HTTP/HTTPS injection setup")
+    ScreenTitle("Payload", "Transport status")
     Panel {
-        SectionHeading(Icons.Filled.Terminal, "Custom payload", "Use a working payload for your network.")
+        SectionHeading(Icons.Filled.Terminal, "HTTP payload preview", "Not used by the DNSTT + SSH transport.")
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = payload,
@@ -728,7 +802,7 @@ private fun PayloadScreen(payload: String, onPayloadChange: (String) -> Unit, ss
         InfoRow("DNS resolver", dnsAddress)
         InfoRow("[host]", "Uses configured tunnel domain")
         Text(
-            "This preview prepares payload text. The current DNSTT engine does not send a custom HTTP payload.",
+            "This text is saved only as a local preview. It is not injected into DNS, TLS, or SSH traffic.",
             color = CipherMuted,
             fontSize = 11.sp,
             modifier = Modifier.padding(top = 8.dp)
@@ -742,27 +816,39 @@ private fun ConfigScreen(
     onProfileNameChange: (String) -> Unit,
     tunnelState: TunnelUiState,
     onSave: () -> Unit,
-    onUseCurrent: () -> Unit,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
     validationError: String?
 ) {
     ScreenTitle("Configs", "Profiles and backups")
     Panel {
-        SectionHeading(Icons.Filled.Folder, "Active configuration", "Save or switch server profiles.")
+        SectionHeading(Icons.Filled.Folder, "Active configuration", "Save this device's current server profile.")
         Spacer(Modifier.height(12.dp))
         AppInput(profileName, onProfileNameChange, "Profile name", "My SlowDNS")
         Spacer(Modifier.height(12.dp))
         Button(onClick = onSave, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
-            Text("SAVE CONFIGURATION", fontWeight = FontWeight.Bold)
+            Text("SAVE CURRENT PROFILE", fontWeight = FontWeight.Bold)
         }
     }
     Panel {
-        SectionHeading(Icons.Filled.Shield, "Profile security", "Passwords are not written to preferences.")
+        SectionHeading(Icons.Filled.Shield, "Profile backup", "Import or export a .rv JSON profile.")
         Spacer(Modifier.height(8.dp))
         InfoRow("VPN status", tunnelState.phase.name.lowercase().replaceFirstChar { it.uppercase() })
         InfoRow("Validation", validationError ?: "Ready")
+        Text(
+            "Backups never include the SSH password. Enter it again after importing.",
+            color = CipherMuted,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
         Spacer(Modifier.height(10.dp))
-        OutlinedButton(onClick = onUseCurrent, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-            Text("REFRESH ACTIVE PROFILE")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                Text("IMPORT .RV / .TXT")
+            }
+            OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                Text("EXPORT .RV")
+            }
         }
     }
 }
@@ -777,7 +863,8 @@ private fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         InfoRow("DNS while connected", "Routed through SSH")
         InfoRow("Other UDP / IPv6", "Blocked")
-        InfoRow("Reconnect after network loss", "Manual")
+        InfoRow("Reconnect after tunnel loss", "Up to 5 retries")
+        InfoRow("SSH keepalive", "15 sec; 3 missed replies")
         InfoRow("Xiaomi battery control", "May need system settings")
         Text(
             "The app cannot create mobile data access. A valid Wi-Fi connection or active mobile data plan is required.",
@@ -790,7 +877,7 @@ private fun SettingsScreen(
         SectionHeading(Icons.Filled.Info, "About", "Application and tunnel information.")
         Spacer(Modifier.height(8.dp))
         InfoRow("Application", "Cipher Tunnel")
-        InfoRow("Version", "1.1.1")
+        InfoRow("Version", "1.2.0")
         InfoRow("Transport", "DNSTT + SSH")
         InfoRow("IPv6 / UDP", "Blocked")
         Spacer(Modifier.height(8.dp))
