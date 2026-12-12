@@ -1,0 +1,612 @@
+package com.ciphertunnel.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.ciphertunnel.app.MainActivity
+import com.ciphertunnel.app.R
+import com.ciphertunnel.app.data.ConnectionConfig
+import com.ciphertunnel.app.data.DnsEndpoint
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import mobile.Mobile
+
+/** Android VpnService for a DNSTT TCP stream, pinned SSH session, and IPv4 TCP forwarding. */
+class CipherTunnelVpnService : VpnService() {
+    companion object {
+        private const val TAG = "CipherTunnelVpn"
+        private const val CHANNEL_ID = "cipher_tunnel_vpn_v1"
+        private const val NOTIFICATION_ID = 4201
+        const val ACTION_START = "com.ciphertunnel.app.action.START"
+        const val ACTION_STOP = "com.ciphertunnel.app.action.STOP"
+
+        private const val VPN_CLIENT_IPV4 = "10.0.0.2"
+        private const val VPN_DNS_IPV4 = "10.0.0.1"
+        private const val VPN_CLIENT_IPV6 = "fd00:4354:554e::2"
+        private const val TUNNEL_MTU = 1400
+
+        val isRunning = AtomicBoolean(false)
+    }
+
+    private val shouldRun = AtomicBoolean(false)
+    private val cleanupStarted = AtomicBoolean(false)
+    private val pendingConnections = Collections.synchronizedSet(mutableSetOf<String>())
+    private val tcpConnections = ConcurrentHashMap<String, TcpConnection>()
+    private val handshakeSemaphore = Semaphore(4)
+    private val synExecutor = Executors.newFixedThreadPool(12) { runnable ->
+        Thread(runnable, "cipher-vpn-syn").apply { isDaemon = true }
+    }
+    private val dnsExecutor = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "cipher-vpn-dns").apply { isDaemon = true }
+    }
+    private val packetWriteLock = Any()
+
+    @Volatile private var vpnInterface: ParcelFileDescriptor? = null
+    @Volatile private var vpnOutput: FileOutputStream? = null
+    @Volatile private var dnsttClient: mobile.DnsttClient? = null
+    @Volatile private var sshTunnelClient: SshTunnelClient? = null
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var activeConfig: ConnectionConfig? = null
+    @Volatile private var resolver: DnsEndpoint? = null
+    @Volatile private var vpnLoopThread: Thread? = null
+    @Volatile private var healthThread: Thread? = null
+    @Volatile private var connectThread: Thread? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return when (intent?.action) {
+            ACTION_START -> {
+                val config = ConnectionConfig.from(intent)
+                if (config == null) {
+                    publish(TunnelPhase.ERROR, "Connection settings were incomplete. Please review them and retry.")
+                    stopSelf(startId)
+                    START_NOT_STICKY
+                } else if (shouldRun.compareAndSet(false, true)) {
+                    activeConfig = config
+                    createNotificationChannel()
+                    enterForeground("Preparing secure tunnel…")
+                    publish(TunnelPhase.CONNECTING, "Preparing the Android VPN route…")
+                    connectThread = Thread({ connect(config) }, "cipher-tunnel-connect").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    START_NOT_STICKY
+                } else {
+                    Log.i(TAG, "A tunnel start is already in progress")
+                    START_NOT_STICKY
+                }
+            }
+            ACTION_STOP -> {
+                disconnectByUser()
+                START_NOT_STICKY
+            }
+            else -> START_NOT_STICKY
+        }
+    }
+
+    private fun connect(config: ConnectionConfig) {
+        try {
+            config.validationError()?.let { throw IllegalArgumentException(it) }
+            val dnsEndpoint = DnsEndpoint.parse(config.dnsAddress)
+                ?: throw IllegalArgumentException("DNS resolver address is invalid.")
+            resolver = dnsEndpoint
+
+            establishVpnInterface()
+            if (!shouldRun.get()) return
+
+            publish(TunnelPhase.CONNECTING, "Starting the encrypted DNSTT transport…")
+            val dnstt = Mobile.newClient(
+                dnsEndpoint.toString(),
+                config.tunnelDomain.trim().trimEnd('.'),
+                config.publicKey.trim(),
+                "127.0.0.1:${SshTunnelClient.DNSTT_TCP_PORT}"
+            )
+            dnsttClient = dnstt
+            dnstt.start()
+            if (dnstt.isRunning != true) {
+                throw IOException("The DNSTT transport did not start.")
+            }
+            if (!shouldRun.get()) return
+
+            publish(TunnelPhase.CONNECTING, "Checking the SSH host-key pin and signing in…")
+            val ssh = SshTunnelClient()
+            sshTunnelClient = ssh
+            if (!ssh.connect(config)) {
+                throw IOException(ssh.lastError ?: "SSH connection failed.")
+            }
+            if (!ssh.isConnected()) throw IOException("The SSH forwarding session is not active.")
+            if (!shouldRun.get()) return
+
+            isRunning.set(true)
+            updateNotification("Secure route active")
+            publish(
+                TunnelPhase.CONNECTED,
+                "Connected · SSH host key verified. IPv4 TCP and DNS are routed; other UDP/QUIC and IPv6 are blocked."
+            )
+
+            vpnLoopThread = Thread({ runVpnLoop() }, "cipher-vpn-packet-loop").apply {
+                isDaemon = true
+                start()
+            }
+            healthThread = Thread({ monitorConnection() }, "cipher-vpn-health").apply {
+                isDaemon = true
+                start()
+            }
+        } catch (e: Exception) {
+            if (shouldRun.get()) {
+                val message = e.message?.take(240)?.ifBlank { null } ?: "Could not start the tunnel."
+                Log.e(TAG, "Connection setup failed: $message")
+                stopWithError(message)
+            }
+        }
+    }
+
+    private fun establishVpnInterface() {
+        acquireWakeLock()
+        val builder = Builder()
+            .setSession("Cipher Tunnel")
+            .setMtu(TUNNEL_MTU)
+            .addAddress(VPN_CLIENT_IPV4, 32)
+            .addAddress(VPN_CLIENT_IPV6, 128)
+            .addDnsServer(VPN_DNS_IPV4)
+            .addRoute("0.0.0.0", 0)
+            // Capture IPv6 too, but intentionally drop it in this TCP-only backend to prevent leaks.
+            .addRoute("::", 0)
+            .setBlocking(true)
+
+        try {
+            // Exclude this app so DNSTT's resolver socket and local SSH/SOCKS sockets do not loop.
+            builder.addDisallowedApplication(packageName)
+        } catch (e: Exception) {
+            throw IllegalStateException("Could not exclude the tunnel transport from its own VPN.", e)
+        }
+
+        vpnInterface = builder.establish()
+            ?: throw IOException("Android did not create the VPN interface. Check VPN permission.")
+        Thread.sleep(250)
+    }
+
+    private fun runVpnLoop() {
+        val descriptor = vpnInterface?.fileDescriptor ?: return
+        val input = FileInputStream(descriptor)
+        val output = FileOutputStream(descriptor)
+        vpnOutput = output
+        val packet = ByteBuffer.allocate(32 * 1024)
+        var lastCleanupAt = System.currentTimeMillis()
+
+        try {
+            while (shouldRun.get()) {
+                packet.clear()
+                val length = input.channel.read(packet)
+                if (length <= 0) continue
+                packet.flip()
+                val raw = ByteArray(length)
+                packet.get(raw)
+
+                // IPv6 is routed into the TUN so it cannot leak; this backend intentionally drops it.
+                if (raw.isEmpty() || ((raw[0].toInt() ushr 4) and 0x0f) != 4) continue
+                val ip = IPv4Header.parse(raw) ?: continue
+                // Fragment reassembly is not implemented; drop fragments instead of misrouting them.
+                if (ip.fragmentOffset != 0 || (ip.flags and 0x01) != 0) continue
+
+                when (ip.protocol) {
+                    6.toByte() -> processTcpPacket(ip, output)
+                    17.toByte() -> processUdpPacket(ip, output)
+                    else -> Unit // ICMP and unsupported protocols are not forwarded.
+                }
+
+                val now = System.currentTimeMillis()
+                if (now - lastCleanupAt >= 10_000) {
+                    lastCleanupAt = now
+                    cleanupClosedConnections()
+                }
+            }
+        } catch (e: Exception) {
+            if (shouldRun.get()) {
+                Log.e(TAG, "VPN packet loop stopped: ${e.message}")
+                stopWithError("The VPN packet route stopped unexpectedly. Tap Start to reconnect.")
+            }
+        } finally {
+            vpnOutput = null
+            try { input.close() } catch (_: Exception) {}
+            try { output.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun processTcpPacket(ip: IPv4Header, output: FileOutputStream) {
+        val tcp = TCPHeader.parse(ip.payload) ?: return
+        val key = "${ip.sourceIp.hostAddress}:${tcp.sourcePort}-${ip.destinationIp.hostAddress}:${tcp.destinationPort}"
+
+        if (tcp.isSYN && !tcp.isACK) {
+            val existing = tcpConnections[key]
+            if (existing != null) {
+                existing.handleDuplicateSyn(tcp.sequenceNumber)
+                return
+            }
+            if (!pendingConnections.add(key)) return
+
+            val targetHost = ip.destinationIp.hostAddress ?: run {
+                pendingConnections.remove(key)
+                return
+            }
+            synExecutor.execute {
+                var acquired = false
+                try {
+                    acquired = handshakeSemaphore.tryAcquire(30, TimeUnit.SECONDS)
+                    if (!acquired || !shouldRun.get()) return@execute
+                    val sshClient = sshTunnelClient ?: return@execute
+                    val proxyStream = Socks5Client(
+                        proxyHost = "127.0.0.1",
+                        proxyPort = SshTunnelClient.SSH_SOCKS_PORT,
+                        targetHost = targetHost,
+                        targetPort = tcp.destinationPort,
+                        proxyUsername = sshClient.localProxyUsername,
+                        proxyPassword = sshClient.localProxyPassword
+                    )
+                    val connection = TcpConnection(
+                        sourceIp = ip.sourceIp,
+                        sourcePort = tcp.sourcePort,
+                        destIp = ip.destinationIp,
+                        destPort = tcp.destinationPort,
+                        vpnOutput = output,
+                        socks5Client = proxyStream,
+                        packetWriteLock = packetWriteLock
+                    )
+                    tcpConnections[key] = connection
+                    if (!connection.handleSyn(tcp.sequenceNumber) || !shouldRun.get()) {
+                        tcpConnections.remove(key, connection)
+                        connection.close()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "TCP setup failed for ${tcp.destinationPort}: ${e.message}")
+                } finally {
+                    if (acquired) handshakeSemaphore.release()
+                    pendingConnections.remove(key)
+                }
+            }
+            return
+        }
+
+        val connection = tcpConnections[key] ?: return
+        when {
+            tcp.isRST -> {
+                connection.handleReset()
+                tcpConnections.remove(key, connection)
+            }
+            tcp.isFIN -> {
+                if (tcp.payload.isNotEmpty()) {
+                    connection.handleAck(tcp.sequenceNumber, tcp.acknowledgmentNumber, tcp.payload)
+                }
+                connection.handleFin((tcp.sequenceNumber + tcp.payload.size) and 0xffff_ffffL)
+            }
+            tcp.isACK -> {
+                connection.handleAck(tcp.sequenceNumber, tcp.acknowledgmentNumber, tcp.payload)
+                if (connection.state == TcpConnection.State.CLOSED) tcpConnections.remove(key, connection)
+            }
+        }
+    }
+
+    /** UDP DNS is converted to DNS-over-TCP through SSH. Other UDP (including QUIC) is dropped. */
+    private fun processUdpPacket(ip: IPv4Header, output: FileOutputStream) {
+        val udp = UDPHeader.parse(ip.payload) ?: return
+        if (udp.destinationPort != 53 || udp.payload.size !in 12..4096) return
+
+        val configuredResolver = resolver ?: return
+        val target = if (ip.destinationIp.hostAddress == VPN_DNS_IPV4) {
+            configuredResolver
+        } else {
+            DnsEndpoint(ip.destinationIp.hostAddress ?: return, 53)
+        }
+        val sourceIp = ip.sourceIp
+        val destinationIp = ip.destinationIp
+        val sourcePort = udp.sourcePort
+        val destinationPort = udp.destinationPort
+        val query = udp.payload.copyOf()
+
+        dnsExecutor.execute {
+            try {
+                if (!shouldRun.get()) return@execute
+                val response = queryDnsOverSsh(target, query)
+                val responseUdp = UDPHeader(
+                    sourcePort = destinationPort,
+                    destinationPort = sourcePort,
+                    length = 8 + response.size,
+                    checksum = 0,
+                    payload = response
+                )
+                val responseIp = IPv4Header(
+                    version = 4,
+                    ihl = 5,
+                    totalLength = 20 + 8 + response.size,
+                    identification = (System.nanoTime() and 0xffff).toInt(),
+                    flags = 0,
+                    fragmentOffset = 0,
+                    ttl = 64,
+                    protocol = 17,
+                    headerChecksum = 0,
+                    sourceIp = destinationIp,
+                    destinationIp = sourceIp,
+                    payload = responseUdp.toByteArray(destinationIp, sourceIp)
+                )
+                synchronized(packetWriteLock) {
+                    if (shouldRun.get()) {
+                        output.write(responseIp.toByteArrayForUdp())
+                        output.flush()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "DNS-over-SSH request failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun queryDnsOverSsh(target: DnsEndpoint, query: ByteArray): ByteArray {
+        val socket = Socket()
+        socket.tcpNoDelay = true
+        socket.soTimeout = 30_000
+        socket.connect(InetSocketAddress("127.0.0.1", SshTunnelClient.SSH_SOCKS_PORT), 10_000)
+        socket.use { local ->
+            val input = DataInputStream(local.getInputStream())
+            val output = DataOutputStream(local.getOutputStream())
+            val sshClient = sshTunnelClient ?: throw IOException("SSH proxy is not active")
+            output.write(byteArrayOf(5, 1, 2))
+            output.flush()
+            val method = ByteArray(2)
+            input.readFully(method)
+            if ((method[0].toInt() and 0xff) != 5 || (method[1].toInt() and 0xff) != 2) {
+                throw IOException("Local SSH proxy rejected DNS authentication")
+            }
+            val username = sshClient.localProxyUsername.toByteArray(Charsets.US_ASCII)
+            val password = sshClient.localProxyPassword.toByteArray(Charsets.US_ASCII)
+            output.writeByte(1)
+            output.writeByte(username.size)
+            output.write(username)
+            output.writeByte(password.size)
+            output.write(password)
+            output.flush()
+            val authReply = ByteArray(2)
+            input.readFully(authReply)
+            if ((authReply[0].toInt() and 0xff) != 1 || (authReply[1].toInt() and 0xff) != 0) {
+                throw IOException("Local SSH proxy authentication failed")
+            }
+
+            val (type, address) = socksAddress(target.host)
+            output.writeByte(5)
+            output.writeByte(1)
+            output.writeByte(0)
+            output.writeByte(type)
+            output.write(address)
+            output.writeShort(target.port)
+            output.flush()
+
+            val reply = ByteArray(4)
+            input.readFully(reply)
+            if ((reply[0].toInt() and 0xff) != 5) throw IOException("Invalid SSH proxy reply")
+            val status = reply[1].toInt() and 0xff
+            consumeSocksAddress(input, reply[3].toInt() and 0xff)
+            if (status != 0) throw IOException("SSH proxy could not reach the DNS resolver (code $status)")
+
+            output.writeShort(query.size)
+            output.write(query)
+            output.flush()
+            val responseSize = input.readUnsignedShort()
+            if (responseSize !in 12..4096) throw IOException("Invalid DNS-over-TCP response length")
+            val response = ByteArray(responseSize)
+            input.readFully(response)
+            return response
+        }
+    }
+
+    private fun socksAddress(host: String): Pair<Int, ByteArray> {
+        val trimmed = host.trim().removeSurrounding("[", "]")
+        return if (trimmed.contains(':')) {
+            4 to InetAddress.getByName(trimmed).address
+        } else if (trimmed.matches(Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$"))) {
+            1 to InetAddress.getByName(trimmed).address
+        } else {
+            val bytes = trimmed.toByteArray(Charsets.US_ASCII)
+            if (bytes.isEmpty() || bytes.size > 255) throw IOException("Invalid DNS resolver host")
+            3 to (byteArrayOf(bytes.size.toByte()) + bytes)
+        }
+    }
+
+    private fun consumeSocksAddress(input: DataInputStream, type: Int) {
+        when (type) {
+            1 -> input.skipFully(4 + 2)
+            3 -> input.skipFully((input.readUnsignedByte() + 2).toLong())
+            4 -> input.skipFully(16 + 2)
+            else -> throw IOException("Invalid SSH proxy address type")
+        }
+    }
+
+    private fun DataInputStream.skipFully(byteCount: Int) = skipFully(byteCount.toLong())
+
+    private fun DataInputStream.skipFully(byteCount: Long) {
+        var remaining = byteCount
+        while (remaining > 0) {
+            val skipped = skipBytes(remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            if (skipped <= 0) {
+                if (read() < 0) throw IOException("Unexpected end of SSH proxy response")
+                remaining--
+            } else {
+                remaining -= skipped.toLong()
+            }
+        }
+    }
+
+    private fun cleanupClosedConnections() {
+        val now = System.currentTimeMillis()
+        tcpConnections.entries.removeIf { entry ->
+            val connection = entry.value
+            val expired = connection.state == TcpConnection.State.CLOSED ||
+                now - connection.lastActivityMillis > TimeUnit.MINUTES.toMillis(15)
+            if (expired) connection.close()
+            expired
+        }
+    }
+
+    private fun monitorConnection() {
+        while (shouldRun.get()) {
+            try { Thread.sleep(5_000) } catch (_: InterruptedException) { return }
+            if (shouldRun.get() && sshTunnelClient?.isConnected() != true) {
+                stopWithError("The SSH tunnel was interrupted. Tap Start to reconnect.")
+                return
+            }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        val manager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CipherTunnel::VpnRoute").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        } finally {
+            wakeLock = null
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Cipher Tunnel connection",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Shows the state of the active VPN tunnel"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun enterForeground(message: String) {
+        val notification = createNotification(message)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, createNotification(message))
+    }
+
+    private fun createNotification(message: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, CipherTunnelVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Cipher Tunnel")
+            .setContentText(message)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
+            .build()
+    }
+
+    private fun publish(phase: TunnelPhase, message: String) {
+        TunnelStatusStore.update(TunnelUiState(phase, message))
+    }
+
+    private fun disconnectByUser() {
+        shouldRun.set(false)
+        cleanupResources()
+        isRunning.set(false)
+        publish(TunnelPhase.DISCONNECTED, "Disconnected. Your device's normal network route is restored.")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun stopWithError(message: String) {
+        if (!shouldRun.getAndSet(false) && cleanupStarted.get()) return
+        Log.e(TAG, message)
+        cleanupResources()
+        isRunning.set(false)
+        publish(TunnelPhase.ERROR, message)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun cleanupResources() {
+        if (!cleanupStarted.compareAndSet(false, true)) return
+        shouldRun.set(false)
+        isRunning.set(false)
+        try { vpnInterface?.close() } catch (_: Exception) {}
+        vpnInterface = null
+        tcpConnections.values.forEach { it.close() }
+        tcpConnections.clear()
+        pendingConnections.clear()
+        try { sshTunnelClient?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH stop: ${e.message}") }
+        sshTunnelClient = null
+        try { dnsttClient?.stop() } catch (e: Exception) { Log.w(TAG, "DNSTT stop: ${e.message}") }
+        dnsttClient = null
+        try { synExecutor.shutdownNow() } catch (_: Exception) {}
+        try { dnsExecutor.shutdownNow() } catch (_: Exception) {}
+        releaseWakeLock()
+    }
+
+    override fun onRevoke() {
+        stopWithError("Android revoked the VPN permission. Tap Start to reconnect.")
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        if (shouldRun.get()) {
+            shouldRun.set(false)
+            cleanupResources()
+            if (TunnelStatusStore.state.value.phase != TunnelPhase.ERROR) {
+                publish(TunnelPhase.DISCONNECTED, "VPN service stopped.")
+            }
+        } else {
+            cleanupResources()
+        }
+        super.onDestroy()
+    }
+
+}
