@@ -337,6 +337,7 @@ internal class SshTunnelClient(
         override fun getKnownHostsRepositoryID(): String = "Cipher Tunnel automatic host-key pin"
         override fun getHostKey(): Array<HostKey> = emptyArray()
         override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+        override fun remove(host: String?, type: String?) = Unit
         override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
     }
 
