@@ -15,7 +15,8 @@ internal class TcpConnection(
     val destPort: Int,
     private val vpnOutput: FileOutputStream,
     private val socks5Client: Socks5Client,
-    private val packetWriteLock: Any
+    private val packetWriteLock: Any,
+    private val onDownloadBytes: (Long) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "CipherTunnelTcp"
@@ -116,6 +117,7 @@ internal class TcpConnection(
     }
 
     private fun sendDataToClient(data: ByteArray) {
+        onDownloadBytes(data.size.toLong())
         if (state == State.SYN_RECEIVED) {
             val nowQueued = pendingRemoteBytes.addAndGet(data.size.toLong())
             if (nowQueued <= MAX_PENDING_REMOTE_BYTES) {

@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ciphertunnel.app.data.ConnectionConfig
+import com.ciphertunnel.app.data.CredentialVault
 import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.service.TunnelPhase
 import com.ciphertunnel.app.service.TunnelUiState
@@ -118,16 +119,21 @@ fun CipherTunnelScreen(
     var sshPort by rememberSaveable { mutableStateOf(prefs.getString("ssh_port", "22") ?: "22") }
     var sshFingerprint by rememberSaveable { mutableStateOf(prefs.getString("fingerprint", "") ?: "") }
     var username by rememberSaveable { mutableStateOf(prefs.getString("username", "") ?: "") }
-    var password by rememberSaveable { mutableStateOf(prefs.getString("password", "") ?: "") }
+    val initialPassword = remember {
+        try {
+            CredentialVault.decrypt(prefs.getString("password", null)) to null
+        } catch (_: Exception) {
+            "" to "Saved password couldn't be unlocked. Enter it again and save the profile."
+        }
+    }
+    var password by remember { mutableStateOf(initialPassword.first) }
+    var profileMessage by rememberSaveable { mutableStateOf(initialPassword.second.orEmpty()) }
     var passwordVisible by remember { mutableStateOf(false) }
     var probingDns by remember { mutableStateOf(false) }
     var probeMessage by rememberSaveable { mutableStateOf("Use the fastest public DNS response.") }
-    var speedMode by rememberSaveable { mutableIntStateOf(1) }
+    var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
     var payload by rememberSaveable { mutableStateOf("GET / HTTP/1.1\\r\\nHost: [host]\\r\\nConnection: Keep-Alive\\r\\n\\r\\n") }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
-    var batteryOptimization by rememberSaveable { mutableStateOf(true) }
-    var autoReconnect by rememberSaveable { mutableStateOf(true) }
-    var dnsLeakProtection by rememberSaveable { mutableStateOf(true) }
     val coroutineScope = rememberCoroutineScope()
 
     val config = ConnectionConfig(
@@ -138,7 +144,8 @@ fun CipherTunnelScreen(
         sshPort = sshPort.toIntOrNull() ?: -1,
         username = username,
         password = password,
-        sshHostKeyFingerprint = sshFingerprint
+        sshHostKeyFingerprint = sshFingerprint,
+        speedMode = speedMode
     )
     val validationError = config.validationError()
     val isConnected = tunnelState.phase == TunnelPhase.CONNECTED
@@ -153,18 +160,35 @@ fun CipherTunnelScreen(
         }
     }
 
-    fun saveProfile() {
-        prefs.edit()
-            .putString("profile_name", profileName)
-            .putString("dns", dnsAddress)
-            .putString("domain", tunnelDomain)
-            .putString("public_key", publicKey)
-            .putString("ssh_host", sshHost)
-            .putString("ssh_port", sshPort)
-            .putString("fingerprint", sshFingerprint)
-            .putString("username", username)
-            .putString("password", password)
-            .apply()
+    fun saveProfile(): Boolean {
+        return try {
+            val saved = prefs.edit()
+                .putString("profile_name", profileName)
+                .putString("dns", dnsAddress)
+                .putString("domain", tunnelDomain)
+                .putString("public_key", publicKey)
+                .putString("ssh_host", sshHost)
+                .putString("ssh_port", sshPort)
+                .putString("fingerprint", sshFingerprint)
+                .putString("username", username)
+                .putString("password", CredentialVault.encrypt(password))
+                .putInt("speed_mode", speedMode)
+                .commit()
+            profileMessage = if (saved) {
+                "Configuration saved securely on this device."
+            } else {
+                "Couldn't save the configuration. Check device storage and try again."
+            }
+            saved
+        } catch (e: Exception) {
+            profileMessage = "Couldn't securely save the profile: ${e.message ?: "storage error"}"
+            false
+        }
+    }
+
+    LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode) {
+        delay(700)
+        saveProfile()
     }
 
     Box(
@@ -185,6 +209,14 @@ fun CipherTunnelScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (profileMessage.isNotBlank()) {
+                    Text(
+                        profileMessage,
+                        color = if (profileMessage.startsWith("Couldn't")) CipherDanger else CipherSuccess,
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                    )
+                }
                 when (AppDestination.entries[currentDestination]) {
                     AppDestination.HOME -> HomeScreen(
                         profileName = profileName,
@@ -225,14 +257,21 @@ fun CipherTunnelScreen(
                             coroutineScope.launch {
                                 probingDns = true
                                 probeMessage = "Checking resolver response times..."
-                                val result = DnsProbe.detectBest()
-                                dnsAddress = result?.endpoint ?: dnsAddress
-                                probeMessage = result?.let { "Fastest reply: ${it.latencyMillis} ms" }
-                                    ?: "No public resolver replied."
-                                probingDns = false
+                                try {
+                                    val result = DnsProbe.detectBest(context)
+                                    probeMessage = result.message
+                                    result.endpoint?.let { bestEndpoint ->
+                                        dnsAddress = bestEndpoint
+                                        saveProfile()
+                                    }
+                                } catch (e: Exception) {
+                                    probeMessage = "DNS check failed: ${e.message ?: "Check network settings and try again."}"
+                                } finally {
+                                    probingDns = false
+                                }
                             }
                         },
-                        onSave = ::saveProfile
+                        onSave = { saveProfile() }
                     )
 
                     AppDestination.PAYLOAD -> PayloadScreen(
@@ -246,18 +285,12 @@ fun CipherTunnelScreen(
                         profileName = profileName,
                         onProfileNameChange = { profileName = it },
                         tunnelState = tunnelState,
-                        onSave = ::saveProfile,
+                        onSave = { saveProfile() },
                         onUseCurrent = { saveProfile() },
                         validationError = validationError
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
-                        batteryOptimization = batteryOptimization,
-                        onBatteryChange = { batteryOptimization = it },
-                        autoReconnect = autoReconnect,
-                        onAutoReconnectChange = { autoReconnect = it },
-                        dnsLeakProtection = dnsLeakProtection,
-                        onDnsLeakChange = { dnsLeakProtection = it },
                         onReset = {
                             prefs.edit().clear().apply()
                             dnsAddress = "8.8.8.8:53"
@@ -269,6 +302,8 @@ fun CipherTunnelScreen(
                             username = ""
                             password = ""
                             profileName = "My SlowDNS"
+                            speedMode = 1
+                            profileMessage = "Configuration reset."
                         }
                     )
                 }
@@ -318,8 +353,20 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        TrafficCard("Upload Total", formatBytes(tunnelState.txBytes), formatBytes(tunnelState.txBytes), Modifier.weight(1f), Icons.Filled.Bolt)
-        TrafficCard("Download Total", formatBytes(tunnelState.rxBytes), formatBytes(tunnelState.rxBytes), Modifier.weight(1f), Icons.Filled.Speed)
+        TrafficCard(
+            "Upload Speed",
+            "${formatBytes(tunnelState.txBytesPerSecond)}/s",
+            "${formatBytes(tunnelState.txBytes)} total",
+            Modifier.weight(1f),
+            Icons.Filled.Bolt
+        )
+        TrafficCard(
+            "Download Speed",
+            "${formatBytes(tunnelState.rxBytesPerSecond)}/s",
+            "${formatBytes(tunnelState.rxBytes)} total",
+            Modifier.weight(1f),
+            Icons.Filled.Speed
+        )
     }
 }
 
@@ -499,7 +546,7 @@ private fun MainConnectionCard(
 
 @Composable
 private fun SpeedCard(selected: Int, onSelected: (Int) -> Unit) {
-    val modes = listOf("Slow" to "Normal", "Medium" to "Balanced", "High" to "Turbo")
+    val modes = listOf("Eco" to "2 flows", "Balanced" to "4 flows", "Fast" to "6 flows")
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -536,6 +583,12 @@ private fun SpeedCard(selected: Int, onSelected: (Int) -> Unit) {
                     Text(mode.second, color = CipherMuted, fontSize = 10.sp)
                 }
             }
+            Text(
+                "Fast mode allows more TCP connections in parallel; actual speed still depends on your network and server.",
+                color = CipherMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 9.dp)
+            )
         }
     }
 }
@@ -614,7 +667,7 @@ private fun ServerScreen(
         AppInput(publicKey, onPublicKeyChange, "DNSTT public key", "64 hexadecimal characters", KeyboardType.Ascii)
     }
     Panel {
-        SectionHeading(Icons.Filled.Lock, "SSH account", "SSH credentials and host-key pin.")
+        SectionHeading(Icons.Filled.Lock, "SSH account", "The SSH key is pinned on first connection; key changes are rejected.")
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AppInput(sshHost, onSshHostChange, "SSH host", "server.example.com", KeyboardType.Uri, Modifier.weight(1f))
@@ -716,27 +769,28 @@ private fun ConfigScreen(
 
 @Composable
 private fun SettingsScreen(
-    batteryOptimization: Boolean,
-    onBatteryChange: (Boolean) -> Unit,
-    autoReconnect: Boolean,
-    onAutoReconnectChange: (Boolean) -> Unit,
-    dnsLeakProtection: Boolean,
-    onDnsLeakChange: (Boolean) -> Unit,
     onReset: () -> Unit
 ) {
     ScreenTitle("Settings", "Tunnel behavior and privacy")
     Panel {
-        SectionHeading(Icons.Filled.Settings, "VPN settings", "Runtime protection options.")
+        SectionHeading(Icons.Filled.Settings, "Tunnel behavior", "What this build currently supports.")
         Spacer(Modifier.height(8.dp))
-        ToggleRow("Battery optimization", "Keep foreground VPN service stable", batteryOptimization, onBatteryChange)
-        ToggleRow("Auto reconnect", "Reconnect after an interrupted tunnel", autoReconnect, onAutoReconnectChange)
-        ToggleRow("DNS leak protection", "Keep DNS inside the VPN route", dnsLeakProtection, onDnsLeakChange)
+        InfoRow("DNS while connected", "Routed through SSH")
+        InfoRow("Other UDP / IPv6", "Blocked")
+        InfoRow("Reconnect after network loss", "Manual")
+        InfoRow("Xiaomi battery control", "May need system settings")
+        Text(
+            "The app cannot create mobile data access. A valid Wi-Fi connection or active mobile data plan is required.",
+            color = CipherMuted,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 8.dp)
+        )
     }
     Panel {
         SectionHeading(Icons.Filled.Info, "About", "Application and tunnel information.")
         Spacer(Modifier.height(8.dp))
         InfoRow("Application", "Cipher Tunnel")
-        InfoRow("Version", "1.0.0")
+        InfoRow("Version", "1.1.1")
         InfoRow("Transport", "DNSTT + SSH")
         InfoRow("IPv6 / UDP", "Blocked")
         Spacer(Modifier.height(8.dp))
@@ -906,26 +960,6 @@ private fun StatusMessage(state: TunnelUiState) {
         Icon(if (state.phase == TunnelPhase.ERROR) Icons.Filled.Info else Icons.Filled.CheckCircle, null, tint = color, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(9.dp))
         Text(state.message, color = CipherText, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = CipherText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = CipherMuted, fontSize = 10.sp)
-        }
-        Box(
-            modifier = Modifier.size(width = 46.dp, height = 26.dp).clip(CircleShape).background(if (checked) CipherMint else CipherBorder).padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
-        ) {
-            Box(Modifier.size(20.dp).clip(CircleShape).background(if (checked) CipherBackground else CipherMuted))
-        }
     }
 }
 

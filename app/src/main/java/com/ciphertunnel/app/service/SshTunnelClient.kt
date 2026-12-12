@@ -1,5 +1,6 @@
 package com.ciphertunnel.app.service
 
+import android.content.Context
 import android.util.Log
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.jcraft.jsch.ChannelDirectTCPIP
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A loopback-only SOCKS5 listener exposes SSH direct-tcpip channels to the VPN packet path.
  */
 internal class SshTunnelClient(
+    context: Context,
     private val localDnsttPort: Int = DNSTT_TCP_PORT,
     private val localSocksPort: Int = SSH_SOCKS_PORT
 ) {
@@ -51,6 +53,10 @@ internal class SshTunnelClient(
         Thread(runnable, "cipher-ssh-io").apply { isDaemon = true }
     }
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val hostKeyPreferences = context.applicationContext.getSharedPreferences(
+        "ssh_host_keys",
+        Context.MODE_PRIVATE
+    )
     @Volatile private var session: Session? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
@@ -70,7 +76,10 @@ internal class SshTunnelClient(
         try {
             val jsch = JSch()
             jsch.hostKeyRepository = if (config.sshHostKeyFingerprint.isBlank()) {
-                TrustOnFirstUseRepository()
+                TrustOnFirstUseRepository(
+                    hostKeyPreferences,
+                    "${config.sshHost.lowercase()}:${config.sshPort}"
+                )
             } else {
                 Sha256PinRepository(config.sshHostKeyFingerprint)
             }
@@ -329,16 +338,41 @@ internal class SshTunnelClient(
         override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
     }
 
-    /** Accepts a host key on first use and pins it for later sessions. */
-    private class TrustOnFirstUseRepository : HostKeyRepository {
-        override fun check(host: String, key: ByteArray): Int =
-            HostKeyRepository.OK
+    /** Pins the first observed host key locally and rejects changes on later connections. */
+    private class TrustOnFirstUseRepository(
+        private val preferences: android.content.SharedPreferences,
+        private val pinId: String
+    ) : HostKeyRepository {
+        override fun check(host: String, key: ByteArray): Int {
+            val actual = fingerprint(key) ?: return HostKeyRepository.NOT_INCLUDED
+            val saved = preferences.getString(pinId, null)
+            if (saved == null) {
+                return if (preferences.edit().putString(pinId, actual).commit()) {
+                    HostKeyRepository.OK
+                } else {
+                    HostKeyRepository.NOT_INCLUDED
+                }
+            }
+            return if (MessageDigest.isEqual(
+                    saved.toByteArray(Charsets.US_ASCII),
+                    actual.toByteArray(Charsets.US_ASCII)
+                )
+            ) HostKeyRepository.OK else HostKeyRepository.NOT_INCLUDED
+        }
+
         override fun add(hostkey: HostKey?, ui: UserInfo?) = Unit
         override fun getKnownHostsRepositoryID(): String = "Cipher Tunnel automatic host-key pin"
         override fun getHostKey(): Array<HostKey> = emptyArray()
         override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
         override fun remove(host: String?, type: String?) = Unit
         override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
+
+        private fun fingerprint(key: ByteArray): String? = try {
+            "SHA256:" + Base64.getEncoder().withoutPadding()
+                .encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Accepts only a pre-supplied OpenSSH-style SHA256 fingerprint. */

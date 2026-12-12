@@ -14,7 +14,8 @@ data class ConnectionConfig(
     val sshPort: Int,
     val username: String,
     val password: String,
-    val sshHostKeyFingerprint: String
+    val sshHostKeyFingerprint: String,
+    val speedMode: Int = 1
 ) {
     fun validationError(): String? {
         val dnsEndpoint = DnsEndpoint.parse(dnsAddress)
@@ -38,6 +39,7 @@ data class ConnectionConfig(
         if (sshPort !in 1..65535) return "Enter a valid SSH port from 1 to 65535."
         if (username.isBlank()) return "Enter the SSH username."
         if (password.isEmpty()) return "Enter the SSH password."
+        if (speedMode !in 0..2) return "Choose a valid connection speed mode."
         // An empty fingerprint enables automatic SSH host-key verification/pinning.
         // A supplied SHA256 fingerprint remains supported for stricter validation.
         if (sshHostKeyFingerprint.isNotBlank() && !isValidSha256Fingerprint(sshHostKeyFingerprint)) {
@@ -55,6 +57,7 @@ data class ConnectionConfig(
         putExtra(EXTRA_USERNAME, username.trim())
         putExtra(EXTRA_PASSWORD, password)
         putExtra(EXTRA_SSH_FINGERPRINT, normalizeFingerprint(sshHostKeyFingerprint))
+        putExtra(EXTRA_SPEED_MODE, speedMode)
     }
 
     override fun toString(): String =
@@ -71,6 +74,7 @@ data class ConnectionConfig(
         const val EXTRA_USERNAME = "com.ciphertunnel.extra.USERNAME"
         const val EXTRA_PASSWORD = "com.ciphertunnel.extra.PASSWORD"
         const val EXTRA_SSH_FINGERPRINT = "com.ciphertunnel.extra.SSH_FINGERPRINT"
+        const val EXTRA_SPEED_MODE = "com.ciphertunnel.extra.SPEED_MODE"
 
         fun from(intent: Intent): ConnectionConfig? {
             val dnsAddress = intent.getStringExtra(EXTRA_DNS_ADDRESS) ?: return null
@@ -90,7 +94,8 @@ data class ConnectionConfig(
                 sshPort = sshPort,
                 username = username,
                 password = password,
-                sshHostKeyFingerprint = fingerprint
+                sshHostKeyFingerprint = fingerprint,
+                speedMode = intent.getIntExtra(EXTRA_SPEED_MODE, 1)
             )
         }
 

@@ -1,5 +1,8 @@
 package com.ciphertunnel.app.data
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -9,56 +12,119 @@ import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.ThreadLocalRandom
-import java.util.Locale
 
-/** Measures real DNS UDP response time rather than relying on ICMP ping. */
-data class DnsProbeResult(val endpoint: String, val latencyMillis: Long)
+data class DnsProbeResult(
+    val endpoint: String?,
+    val latencyMillis: Long?,
+    val networkLabel: String,
+    val message: String
+)
 
 object DnsProbe {
-    private val candidates: List<String> = buildList {
-        val regionCandidates = when (Locale.getDefault().country.uppercase()) {
-            "BD", "PK", "IN", "NP", "LK" -> listOf(
-                "1.1.1.1:53",
-                "8.8.8.8:53",
-                "9.9.9.9:53",
-                "1.0.0.1:53",
-                "8.8.4.4:53"
-            )
-            else -> listOf(
-                "8.8.8.8:53",
-                "1.1.1.1:53",
-                "9.9.9.9:53",
-                "8.8.4.4:53",
-                "1.0.0.1:53"
+    private val publicResolvers = listOf(
+        "1.1.1.1:53",
+        "8.8.8.8:53",
+        "9.9.9.9:53",
+        "1.0.0.1:53",
+        "8.8.4.4:53"
+    )
+
+    suspend fun detectBest(context: Context): DnsProbeResult = withContext(Dispatchers.IO) {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = connectivity.activeNetwork
+        val activeCapabilities = activeNetwork?.let(connectivity::getNetworkCapabilities)
+        val network = if (
+            activeNetwork != null &&
+            activeCapabilities != null &&
+            !activeCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        ) {
+            activeNetwork
+        } else {
+            connectivity.allNetworks
+                .mapNotNull { candidate ->
+                    val candidateCapabilities = connectivity.getNetworkCapabilities(candidate)
+                        ?: return@mapNotNull null
+                    if (candidateCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        return@mapNotNull null
+                    }
+                    candidate to candidateCapabilities
+                }
+                .sortedByDescending { (_, candidateCapabilities) ->
+                    candidateCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                }
+                .firstOrNull()
+                ?.first
+        }
+            ?: return@withContext DnsProbeResult(null, null, "Offline", "No network connection. Turn on Wi-Fi or mobile data.")
+        val capabilities = connectivity.getNetworkCapabilities(network)
+            ?: return@withContext DnsProbeResult(null, null, "Unknown network", "Network status is unavailable. Try again.")
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return@withContext DnsProbeResult(
+                null,
+                null,
+                networkLabel(capabilities),
+                "This network has no internet access. Check mobile data, your data balance, or Wi-Fi."
             )
         }
-        addAll(regionCandidates)
-    }
 
-    suspend fun detectBest(): DnsProbeResult? = withContext(Dispatchers.IO) {
-        coroutineScope {
-            candidates.map { candidate ->
-                async { probe(candidate) }
-            }.awaitAll()
+        val networkResolvers = connectivity.getLinkProperties(network)
+            ?.dnsServers
+            .orEmpty()
+            .filter { it.address.size == 4 || it.address.size == 16 }
+            .map { address ->
+                val host = address.hostAddress ?: return@map null
+                if (host.contains(':')) "[$host]:53" else "$host:53"
+            }
+            .filterNotNull()
+        val candidates = (networkResolvers + publicResolvers).distinct()
+        val best = coroutineScope {
+            candidates.map { candidate -> async { probe(network, candidate) } }
+                .awaitAll()
                 .filterNotNull()
                 .minByOrNull { it.latencyMillis }
         }
+        val label = networkLabel(capabilities)
+        if (best != null) {
+            DnsProbeResult(best.endpoint, best.latencyMillis, label, "Fastest DNS on $label: ${best.latencyMillis} ms")
+        } else {
+            val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val message = if (isValidated) {
+                "Internet is available on $label, but DNS probes did not reply. Your network may restrict direct DNS."
+            } else {
+                "No verified internet or DNS response on $label. Check data balance, mobile data, Wi-Fi, or sign in to the network."
+            }
+            DnsProbeResult(null, null, label, message)
+        }
     }
 
-    private fun probe(rawEndpoint: String): DnsProbeResult? {
+    private fun networkLabel(capabilities: NetworkCapabilities): String = when {
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+        else -> "Current network"
+    }
+
+    private fun probe(network: android.net.Network, rawEndpoint: String): DnsProbeSuccess? {
         val endpoint = DnsEndpoint.parse(rawEndpoint) ?: return null
+        val address = try {
+            InetAddress.getByName(endpoint.host)
+        } catch (_: Exception) {
+            return null
+        }
         val id = ThreadLocalRandom.current().nextInt(0, 65_536)
         val query = buildQuery(id)
         val socket = DatagramSocket()
 
         return try {
-            socket.soTimeout = 1_400
-            val address = InetAddress.getByName(endpoint.host)
-            val request = DatagramPacket(query, query.size, address, endpoint.port)
+            network.bindSocket(socket)
+            socket.soTimeout = 1_200
+            socket.connect(InetSocketAddress(address, endpoint.port))
+            val request = DatagramPacket(query, query.size)
             val responseBytes = ByteArray(512)
             val response = DatagramPacket(responseBytes, responseBytes.size)
-
             val startedAt = System.nanoTime()
             socket.send(request)
             socket.receive(response)
@@ -69,14 +135,19 @@ object DnsProbe {
                 (responseBytes[1].toInt() and 0xff)
             val flags = ((responseBytes[2].toInt() and 0xff) shl 8) or
                 (responseBytes[3].toInt() and 0xff)
-            val isResponse = (flags and 0x8000) != 0
-            val hasNoError = (flags and 0x000f) == 0
-
-            if (responseId == id && isResponse && hasNoError) {
-                DnsProbeResult(endpoint.toString(), elapsed)
-            } else {
-                null
+            val questionCount = ((responseBytes[4].toInt() and 0xff) shl 8) or
+                (responseBytes[5].toInt() and 0xff)
+            if (
+                responseId != id ||
+                (flags and 0x8000) == 0 ||
+                (flags and 0x000f) != 0 ||
+                questionCount != 1
+            ) {
+                return null
             }
+            DnsProbeSuccess(endpoint.toString(), elapsed)
+        } catch (_: SocketTimeoutException) {
+            null
         } catch (_: Exception) {
             null
         } finally {
@@ -88,21 +159,23 @@ object DnsProbe {
         val bytes = ByteArrayOutputStream(64)
         bytes.write((id shr 8) and 0xff)
         bytes.write(id and 0xff)
-        bytes.write(0x01) // recursion desired
+        bytes.write(0x01)
         bytes.write(0x00)
-        bytes.write(0x00); bytes.write(0x01) // one question
-        bytes.write(0x00); bytes.write(0x00) // answer count
-        bytes.write(0x00); bytes.write(0x00) // authority count
-        bytes.write(0x00); bytes.write(0x00) // additional count
+        bytes.write(0x00); bytes.write(0x01)
+        bytes.write(0x00); bytes.write(0x00)
+        bytes.write(0x00); bytes.write(0x00)
+        bytes.write(0x00); bytes.write(0x00)
 
         "example.com".split('.').forEach { label ->
             val labelBytes = label.toByteArray(Charsets.US_ASCII)
             bytes.write(labelBytes.size)
             bytes.write(labelBytes)
         }
-        bytes.write(0x00) // root label
-        bytes.write(0x00); bytes.write(0x01) // A record
-        bytes.write(0x00); bytes.write(0x01) // Internet class
+        bytes.write(0x00)
+        bytes.write(0x00); bytes.write(0x01)
+        bytes.write(0x00); bytes.write(0x01)
         return bytes.toByteArray()
     }
+
+    private data class DnsProbeSuccess(val endpoint: String, val latencyMillis: Long)
 }

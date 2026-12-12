@@ -16,7 +16,9 @@ data class TunnelUiState(
     val message: String = "Ready to configure a SlowDNS tunnel.",
     val txBytes: Long = 0,
     val rxBytes: Long = 0,
-    val elapsedSeconds: Long = 0
+    val elapsedSeconds: Long = 0,
+    val txBytesPerSecond: Long = 0,
+    val rxBytesPerSecond: Long = 0
 )
 
 /** Process-local status shared by the Activity and the VPN service. */

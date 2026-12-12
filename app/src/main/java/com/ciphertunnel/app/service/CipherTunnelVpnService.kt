@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import mobile.Mobile
 
 /** Android VpnService for a DNSTT TCP stream, pinned SSH session, and IPv4 TCP forwarding. */
@@ -55,7 +56,7 @@ class CipherTunnelVpnService : VpnService() {
     private val cleanupStarted = AtomicBoolean(false)
     private val pendingConnections = Collections.synchronizedSet(mutableSetOf<String>())
     private val tcpConnections = ConcurrentHashMap<String, TcpConnection>()
-    private val handshakeSemaphore = Semaphore(4)
+    @Volatile private var handshakeSemaphore = Semaphore(4)
     private val synExecutor = Executors.newFixedThreadPool(12) { runnable ->
         Thread(runnable, "cipher-vpn-syn").apply { isDaemon = true }
     }
@@ -63,8 +64,8 @@ class CipherTunnelVpnService : VpnService() {
         Thread(runnable, "cipher-vpn-dns").apply { isDaemon = true }
     }
     private val packetWriteLock = Any()
-    @Volatile private var txBytes: Long = 0
-    @Volatile private var rxBytes: Long = 0
+    private val txBytes = AtomicLong()
+    private val rxBytes = AtomicLong()
     @Volatile private var connectedAtMillis: Long = 0
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
@@ -88,6 +89,13 @@ class CipherTunnelVpnService : VpnService() {
                     START_NOT_STICKY
                 } else if (shouldRun.compareAndSet(false, true)) {
                     activeConfig = config
+                    handshakeSemaphore = Semaphore(
+                        when (config.speedMode) {
+                            0 -> 2
+                            2 -> 6
+                            else -> 4
+                        }
+                    )
                     createNotificationChannel()
                     enterForeground("Preparing secure tunnel…")
                     publish(TunnelPhase.CONNECTING, "Preparing the Android VPN route…")
@@ -134,7 +142,7 @@ class CipherTunnelVpnService : VpnService() {
             if (!shouldRun.get()) return
 
             publish(TunnelPhase.CONNECTING, "Checking the SSH host-key pin and signing in…")
-            val ssh = SshTunnelClient()
+            val ssh = SshTunnelClient(this)
             sshTunnelClient = ssh
             if (!ssh.connect(config)) {
                 throw IOException(ssh.lastError ?: "SSH connection failed.")
@@ -144,8 +152,8 @@ class CipherTunnelVpnService : VpnService() {
 
             isRunning.set(true)
             connectedAtMillis = System.currentTimeMillis()
-            txBytes = 0
-            rxBytes = 0
+            txBytes.set(0)
+            rxBytes.set(0)
             updateNotification("Secure route active")
             publish(
                 TunnelPhase.CONNECTED,
@@ -218,14 +226,8 @@ class CipherTunnelVpnService : VpnService() {
                 if (ip.fragmentOffset != 0 || (ip.flags and 0x01) != 0) continue
 
                 when (ip.protocol) {
-                    6.toByte() -> {
-                        txBytes += raw.size.toLong()
-                        processTcpPacket(ip, output)
-                    }
-                    17.toByte() -> {
-                        txBytes += raw.size.toLong()
-                        processUdpPacket(ip, output)
-                    }
+                    6.toByte() -> processTcpPacket(ip, output)
+                    17.toByte() -> processUdpPacket(ip, output)
                     else -> Unit // ICMP and unsupported protocols are not forwarded.
                 }
 
@@ -284,7 +286,8 @@ class CipherTunnelVpnService : VpnService() {
                         destPort = tcp.destinationPort,
                         vpnOutput = output,
                         socks5Client = proxyStream,
-                        packetWriteLock = packetWriteLock
+                        packetWriteLock = packetWriteLock,
+                        onDownloadBytes = { bytes -> rxBytes.addAndGet(bytes) }
                     )
                     tcpConnections[key] = connection
                     if (!connection.handleSyn(tcp.sequenceNumber) || !shouldRun.get()) {
@@ -302,6 +305,7 @@ class CipherTunnelVpnService : VpnService() {
         }
 
         val connection = tcpConnections[key] ?: return
+        if (tcp.payload.isNotEmpty()) txBytes.addAndGet(tcp.payload.size.toLong())
         when {
             tcp.isRST -> {
                 connection.handleReset()
@@ -341,6 +345,8 @@ class CipherTunnelVpnService : VpnService() {
             try {
                 if (!shouldRun.get()) return@execute
                 val response = queryDnsOverSsh(target, query)
+                txBytes.addAndGet(query.size.toLong())
+                rxBytes.addAndGet(response.size.toLong())
                 val responseUdp = UDPHeader(
                     sourcePort = destinationPort,
                     destinationPort = sourcePort,
@@ -364,9 +370,9 @@ class CipherTunnelVpnService : VpnService() {
                 )
                 synchronized(packetWriteLock) {
                     if (shouldRun.get()) {
-                        output.write(responseIp.toByteArrayForUdp())
+                        val responsePacket = responseIp.toByteArrayForUdp()
+                        output.write(responsePacket)
                         output.flush()
-                        rxBytes += responseIp.toByteArrayForUdp().size.toLong()
                     }
                 }
             } catch (e: Exception) {
@@ -481,8 +487,10 @@ class CipherTunnelVpnService : VpnService() {
     }
 
     private fun monitorConnection() {
+        var previousTx = txBytes.get()
+        var previousRx = rxBytes.get()
         while (shouldRun.get()) {
-            try { Thread.sleep(5_000) } catch (_: InterruptedException) { return }
+            try { Thread.sleep(1_000) } catch (_: InterruptedException) { return }
             if (shouldRun.get() && sshTunnelClient?.isConnected() != true) {
                 stopWithError("The SSH tunnel was interrupted. Tap Start to reconnect.")
                 return
@@ -491,15 +499,21 @@ class CipherTunnelVpnService : VpnService() {
                 val elapsed = if (connectedAtMillis > 0) {
                     (System.currentTimeMillis() - connectedAtMillis) / 1000
                 } else 0
+                val currentTx = txBytes.get()
+                val currentRx = rxBytes.get()
                 TunnelStatusStore.update(
                     TunnelUiState(
                         TunnelPhase.CONNECTED,
                         "Connected · SSH host key verified.",
-                        txBytes,
-                        rxBytes,
-                        elapsed
+                        currentTx,
+                        currentRx,
+                        elapsed,
+                        (currentTx - previousTx).coerceAtLeast(0),
+                        (currentRx - previousRx).coerceAtLeast(0)
                     )
                 )
+                previousTx = currentTx
+                previousRx = currentRx
             }
         }
     }
