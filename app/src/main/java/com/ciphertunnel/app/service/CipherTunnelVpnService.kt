@@ -653,7 +653,7 @@ class CipherTunnelVpnService : VpnService() {
             }
         }
         reconnectTask = task
-        mainHandler.postDelayed(task, TimeUnit.SECONDS.toMillis(delaySeconds))
+        mainHandler.postDelayed(task, TimeUnit.SECONDS.toMillis(delaySeconds.toLong()))
     }
 
     private fun cancelReconnect() {
