@@ -33,7 +33,7 @@ Requirements: JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. The projec
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The GitHub Actions workflow runs the same build and unit-test tasks and uploads the debug APK as a workflow artifact.
 
-> **Verification status:** The main Kotlin sources compiled successfully in the development sandbox. Final APK assembly, unit-test execution, and a live DNSTT/SSH tunnel test have not been verified. Treat this as an unverified prototype, not a production-ready client. A compatible live server and an Android device or emulator are required to validate end-to-end networking and Android VPN/foreground-service behavior.
+> **Verification status:** Debug APK assembly and unit tests passed in GitHub Actions. A live DNSTT/SSH tunnel test has not been verified. Treat this as an unverified prototype, not a production-ready client. A compatible live server and an Android device or emulator are required to validate end-to-end networking and Android VPN/foreground-service behavior.
 
 ## Privacy and security notes
 
