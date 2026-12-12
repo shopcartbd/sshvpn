@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,6 +84,9 @@ import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.data.ProfileBackup
 import com.ciphertunnel.app.service.TunnelPhase
 import com.ciphertunnel.app.service.TunnelUiState
+import com.ciphertunnel.app.service.ConnectionLogEntry
+import com.ciphertunnel.app.service.ConnectionLogLevel
+import com.ciphertunnel.app.service.ConnectionLogStore
 import com.ciphertunnel.app.ui.theme.CipherBackground
 import com.ciphertunnel.app.ui.theme.CipherBorder
 import com.ciphertunnel.app.ui.theme.CipherDanger
@@ -94,6 +98,9 @@ import com.ciphertunnel.app.ui.theme.CipherSurfaceRaised
 import com.ciphertunnel.app.ui.theme.CipherText
 import com.ciphertunnel.app.ui.theme.CipherViolet
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -102,6 +109,7 @@ private enum class AppDestination(val label: String, val icon: ImageVector) {
     SERVER("Server", Icons.Filled.Dns),
     PAYLOAD("Payload", Icons.Filled.Terminal),
     CONFIGS("Configs", Icons.Filled.Folder),
+    LOGS("Logs", Icons.Filled.Terminal),
     SETTINGS("Settings", Icons.Filled.Settings)
 }
 
@@ -113,6 +121,7 @@ fun CipherTunnelScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("cipher_tunnel_profiles", Context.MODE_PRIVATE) }
+    val connectionLogs by ConnectionLogStore.entries.collectAsState()
 
     var currentDestination by rememberSaveable { mutableIntStateOf(AppDestination.HOME.ordinal) }
     var profileName by rememberSaveable { mutableStateOf(prefs.getString("profile_name", "My SlowDNS") ?: "My SlowDNS") }
@@ -287,8 +296,9 @@ fun CipherTunnelScreen(
                         isConnected = isConnected,
                         isError = isError,
                         validationError = validationError,
+                        onViewLogs = { currentDestination = AppDestination.LOGS.ordinal },
                         onPrimaryAction = {
-                            if (isConnected) onDisconnect() else onConnect(config)
+                            if (isConnected || isConnecting) onDisconnect() else onConnect(config)
                         }
                     )
 
@@ -316,14 +326,26 @@ fun CipherTunnelScreen(
                                 probingDns = true
                                 probeMessage = "Checking resolver response times..."
                                 try {
-                                    val result = DnsProbe.detectBest(context)
+                                    val result = DnsProbe.detectBest(context) { event ->
+                                        val level = if (
+                                            event.contains("RCODE", ignoreCase = true) ||
+                                            event.contains("Timeout", ignoreCase = true) ||
+                                            event.contains("failed", ignoreCase = true)
+                                        ) ConnectionLogLevel.WARNING else ConnectionLogLevel.INFO
+                                        ConnectionLogStore.record(level, event)
+                                    }
                                     probeMessage = result.message
+                                    ConnectionLogStore.record(
+                                        if (result.endpoint == null) ConnectionLogLevel.WARNING else ConnectionLogLevel.SUCCESS,
+                                        result.message
+                                    )
                                     result.endpoint?.let { bestEndpoint ->
                                         dnsAddress = bestEndpoint
                                         saveProfile()
                                     }
                                 } catch (e: Exception) {
                                     probeMessage = "DNS check failed: ${e.message ?: "Check network settings and try again."}"
+                                    ConnectionLogStore.record(ConnectionLogLevel.ERROR, probeMessage)
                                 } finally {
                                     probingDns = false
                                 }
@@ -362,6 +384,11 @@ fun CipherTunnelScreen(
                             exportProfileLauncher.launch("$safeName.rv")
                         },
                         validationError = validationError
+                    )
+
+                    AppDestination.LOGS -> ConnectionLogsScreen(
+                        entries = connectionLogs,
+                        onClear = { ConnectionLogStore.clear() }
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
@@ -403,6 +430,7 @@ private fun HomeScreen(
     isConnected: Boolean,
     isError: Boolean,
     validationError: String?,
+    onViewLogs: () -> Unit,
     onPrimaryAction: () -> Unit
 ) {
     Header(profileName = profileName)
@@ -420,6 +448,16 @@ private fun HomeScreen(
     )
 
     if (isError) StatusMessage(tunnelState)
+
+    OutlinedButton(
+        onClick = onViewLogs,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("VIEW CONNECTION LOGS")
+    }
 
     SpeedCard(selected = speedMode, onSelected = onSpeedModeChange)
 
@@ -572,13 +610,13 @@ private fun MainConnectionCard(
             ) {
                 Button(
                     onClick = onPrimaryAction,
-                    enabled = isConnected || isConnecting && isConnected == false || canStart,
+                    enabled = isConnected || isConnecting || canStart,
                     modifier = Modifier.size(132.dp),
                     shape = CircleShape,
                     contentPadding = PaddingValues(4.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isConnected) CipherDanger.copy(alpha = 0.15f) else connectedColor.copy(alpha = 0.11f),
-                        contentColor = connectedColor,
+                        containerColor = if (isConnected || isConnecting) CipherDanger.copy(alpha = 0.15f) else connectedColor.copy(alpha = 0.11f),
+                        contentColor = if (isConnected || isConnecting) CipherDanger else connectedColor,
                         disabledContainerColor = CipherSurfaceRaised,
                         disabledContentColor = CipherMuted
                     )
@@ -593,7 +631,7 @@ private fun MainConnectionCard(
                         if (isConnecting) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.height(4.dp))
-                            Text("CONNECTING", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("CANCEL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         } else {
                             Text(if (isConnected) "DISCONNECT" else "CONNECT", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                         }
@@ -854,6 +892,85 @@ private fun ConfigScreen(
 }
 
 @Composable
+private fun ConnectionLogsScreen(
+    entries: List<ConnectionLogEntry>,
+    onClear: () -> Unit
+) {
+    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    ScreenTitle("Connection Logs", "Live tunnel diagnostics · newest first")
+    Panel {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${entries.size} events · kept only while the app is open",
+                color = CipherMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(onClick = onClear, enabled = entries.isNotEmpty(), shape = RoundedCornerShape(12.dp)) {
+                Text("CLEAR")
+            }
+        }
+        Text(
+            "Secrets and payload contents are not logged. DNS details depend on what the transport exposes.",
+            color = CipherMuted,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+
+    if (entries.isEmpty()) {
+        Panel {
+            Text(
+                "No connection events yet. Tap Connect; progress and errors will appear here.",
+                color = CipherMuted,
+                fontSize = 12.sp
+            )
+        }
+    } else {
+        entries.takeLast(120).asReversed().forEach { entry ->
+            LogEntryRow(entry, timeFormatter)
+        }
+    }
+}
+
+@Composable
+private fun LogEntryRow(entry: ConnectionLogEntry, timeFormatter: SimpleDateFormat) {
+    val color = when (entry.level) {
+        ConnectionLogLevel.INFO -> CipherMuted
+        ConnectionLogLevel.SUCCESS -> CipherSuccess
+        ConnectionLogLevel.WARNING -> CipherMint
+        ConnectionLogLevel.ERROR -> CipherDanger
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CipherSurface)
+            .border(1.dp, CipherBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            timeFormatter.format(Date(entry.timestampMillis)),
+            color = CipherMuted,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(end = 9.dp, top = 1.dp)
+        )
+        Text(
+            entry.level.name,
+            color = color,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(end = 8.dp, top = 1.dp)
+        )
+        Text(entry.message, color = CipherText, fontSize = 11.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
 private fun SettingsScreen(
     onReset: () -> Unit
 ) {
@@ -877,7 +994,7 @@ private fun SettingsScreen(
         SectionHeading(Icons.Filled.Info, "About", "Application and tunnel information.")
         Spacer(Modifier.height(8.dp))
         InfoRow("Application", "Cipher Tunnel")
-        InfoRow("Version", "1.2.0")
+        InfoRow("Version", "1.3.0")
         InfoRow("Transport", "DNSTT + SSH")
         InfoRow("IPv6 / UDP", "Blocked")
         Spacer(Modifier.height(8.dp))
@@ -922,7 +1039,7 @@ private fun BottomNavigation(selected: AppDestination, onSelected: (AppDestinati
             val color by animateColorAsState(if (active) CipherMint else CipherMuted, label = "navColor")
             Column(
                 modifier = Modifier
-                    .width(68.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (active) CipherMint.copy(alpha = 0.10f) else Color.Transparent)
                     .clickable { onSelected(destination) }

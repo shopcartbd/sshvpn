@@ -15,6 +15,8 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.service.CipherTunnelVpnService
+import com.ciphertunnel.app.service.ConnectionLogLevel
+import com.ciphertunnel.app.service.ConnectionLogStore
 import com.ciphertunnel.app.service.TunnelPhase
 import com.ciphertunnel.app.service.TunnelStatusStore
 import com.ciphertunnel.app.service.TunnelUiState
@@ -37,8 +39,10 @@ class MainActivity : ComponentActivity() {
             val config = pendingConfig
             pendingConfig = null
             if (result.resultCode == Activity.RESULT_OK && config != null) {
+                ConnectionLogStore.record(ConnectionLogLevel.SUCCESS, "Android VPN permission granted.")
                 startVpn(config)
             } else {
+                ConnectionLogStore.record(ConnectionLogLevel.ERROR, "Android VPN permission was denied.")
                 TunnelStatusStore.update(
                     TunnelUiState(TunnelPhase.ERROR, "VPN permission is needed before a tunnel can start.")
                 )
@@ -66,7 +70,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestVpnPermission(config: ConnectionConfig) {
+        ConnectionLogStore.record(ConnectionLogLevel.INFO, "Connect tapped. Checking profile and Android VPN permission.")
         config.validationError()?.let { error ->
+            ConnectionLogStore.record(ConnectionLogLevel.ERROR, "Profile validation failed: $error")
             TunnelStatusStore.update(TunnelUiState(TunnelPhase.ERROR, error))
             return
         }
@@ -89,6 +95,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopVpn() {
+        ConnectionLogStore.record(ConnectionLogLevel.WARNING, "Stop tapped from the app. Sending VPN stop request.")
         val serviceIntent = Intent(this, CipherTunnelVpnService::class.java).apply {
             action = CipherTunnelVpnService.ACTION_STOP
         }

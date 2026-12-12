@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class SshTunnelClient(
     context: Context,
     private val localDnsttPort: Int = DNSTT_TCP_PORT,
-    private val localSocksPort: Int = SSH_SOCKS_PORT
+    private val localSocksPort: Int = SSH_SOCKS_PORT,
+    private val onLog: (ConnectionLogLevel, String) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "CipherTunnelSsh"
@@ -100,6 +101,7 @@ internal class SshTunnelClient(
 
             session = sshSession
             Log.i(TAG, "Starting pinned SSH handshake through the local DNSTT stream")
+            onLog(ConnectionLogLevel.INFO, "SSH transport connected to configured endpoint. Starting key exchange and host-key verification.")
             sshSession.connect(CONNECT_TIMEOUT_MS)
             if (!sshSession.isConnected || closed.get()) {
                 throw IOException("SSH session did not become connected")
@@ -122,7 +124,9 @@ internal class SshTunnelClient(
                 try { listener.close() } catch (_: Exception) {}
                 throw e
             }
+
             Log.i(TAG, "SSH session established; loopback SOCKS5 is listening")
+            onLog(ConnectionLogLevel.SUCCESS, "SSH key exchange, host-key verification, and authentication succeeded.")
             return true
         } catch (e: Exception) {
             lastError = when {
@@ -130,9 +134,12 @@ internal class SshTunnelClient(
                     "SSH host key does not match the saved SHA256 fingerprint."
                 e.message?.contains("Auth fail", ignoreCase = true) == true ->
                     "SSH authentication failed. Check the username and password."
+                e is java.net.SocketTimeoutException || e.message?.contains("timeout", ignoreCase = true) == true ->
+                    "SSH connection timed out. Check DNSTT reachability, SSH host, and port."
                 else -> e.message?.take(220) ?: "SSH connection failed."
             }
             Log.e(TAG, "SSH tunnel setup failed: $lastError")
+            onLog(ConnectionLogLevel.ERROR, lastError ?: "SSH connection failed.")
             disconnect()
             return false
         }

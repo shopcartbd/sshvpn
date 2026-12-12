@@ -33,7 +33,10 @@ object DnsProbe {
         "8.8.4.4:53"
     )
 
-    suspend fun detectBest(context: Context): DnsProbeResult = withContext(Dispatchers.IO) {
+    suspend fun detectBest(
+        context: Context,
+        onEvent: (String) -> Unit = {}
+    ): DnsProbeResult = withContext(Dispatchers.IO) {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val activeNetwork = connectivity.activeNetwork
         val activeCapabilities = activeNetwork?.let(connectivity::getNetworkCapabilities)
@@ -81,12 +84,24 @@ object DnsProbe {
             }
             .filterNotNull()
         val candidates = (networkResolvers + publicResolvers).distinct()
-        val best = coroutineScope {
-            candidates.map { candidate -> async { probe(network, candidate) } }
+        val attempts = coroutineScope {
+            candidates.map { candidate ->
+                async {
+                    onEvent("Testing DNS resolver $candidate")
+                    val attempt = probe(network, candidate)
+                    onEvent(
+                        if (attempt.success == null) {
+                            "$candidate: ${attempt.diagnostic}"
+                        } else {
+                            "DNS reply from $candidate in ${attempt.success.latencyMillis} ms"
+                        }
+                    )
+                    attempt
+                }
+            }
                 .awaitAll()
-                .filterNotNull()
-                .minByOrNull { it.latencyMillis }
         }
+        val best = attempts.mapNotNull { it.success }.minByOrNull { it.latencyMillis }
         val label = networkLabel(capabilities)
         if (best != null) {
             DnsProbeResult(best.endpoint, best.latencyMillis, label, "Fastest DNS on $label: ${best.latencyMillis} ms")
@@ -108,12 +123,13 @@ object DnsProbe {
         else -> "Current network"
     }
 
-    private fun probe(network: android.net.Network, rawEndpoint: String): DnsProbeSuccess? {
-        val endpoint = DnsEndpoint.parse(rawEndpoint) ?: return null
+    private fun probe(network: android.net.Network, rawEndpoint: String): DnsProbeAttempt {
+        val endpoint = DnsEndpoint.parse(rawEndpoint)
+            ?: return DnsProbeAttempt(null, "Invalid resolver endpoint")
         val address = try {
             InetAddress.getByName(endpoint.host)
-        } catch (_: Exception) {
-            return null
+        } catch (e: Exception) {
+            return DnsProbeAttempt(null, "Resolver address failed: ${e.message ?: "lookup failed"}")
         }
         val id = ThreadLocalRandom.current().nextInt(0, 65_536)
         val query = buildQuery(id)
@@ -131,26 +147,29 @@ object DnsProbe {
             socket.receive(response)
             val elapsed = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
 
-            if (response.length < 12) return null
+            if (response.length < 12) return DnsProbeAttempt(null, "Invalid DNS response")
             val responseId = ((responseBytes[0].toInt() and 0xff) shl 8) or
                 (responseBytes[1].toInt() and 0xff)
             val flags = ((responseBytes[2].toInt() and 0xff) shl 8) or
                 (responseBytes[3].toInt() and 0xff)
             val questionCount = ((responseBytes[4].toInt() and 0xff) shl 8) or
                 (responseBytes[5].toInt() and 0xff)
+            val responseCode = flags and 0x000f
             if (
                 responseId != id ||
                 (flags and 0x8000) == 0 ||
-                (flags and 0x000f) != 0 ||
                 questionCount != 1
             ) {
-                return null
+                return DnsProbeAttempt(null, "Invalid DNS response")
             }
-            DnsProbeSuccess(endpoint.toString(), elapsed)
+            if (responseCode != 0) {
+                return DnsProbeAttempt(null, "DNS server returned RCODE=$responseCode")
+            }
+            DnsProbeAttempt(DnsProbeSuccess(endpoint.toString(), elapsed), "DNS reply received")
         } catch (_: SocketTimeoutException) {
-            null
-        } catch (_: Exception) {
-            null
+            DnsProbeAttempt(null, "Timeout waiting for DNS response")
+        } catch (e: Exception) {
+            DnsProbeAttempt(null, e.message ?: e.javaClass.simpleName)
         } finally {
             socket.close()
         }
@@ -179,4 +198,5 @@ object DnsProbe {
     }
 
     private data class DnsProbeSuccess(val endpoint: String, val latencyMillis: Long)
+    private data class DnsProbeAttempt(val success: DnsProbeSuccess?, val diagnostic: String)
 }

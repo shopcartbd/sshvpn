@@ -89,11 +89,13 @@ class CipherTunnelVpnService : VpnService() {
             ACTION_START -> {
                 val config = ConnectionConfig.from(intent)
                 if (config == null) {
+                    log(ConnectionLogLevel.ERROR, "Connection request did not contain a complete profile.")
                     publish(TunnelPhase.ERROR, "Connection settings were incomplete. Please review them and retry.")
                     stopSelf(startId)
                     START_NOT_STICKY
                 } else if (shouldRun.compareAndSet(false, true)) {
                     activeConfig = config
+                    log(ConnectionLogLevel.INFO, "Connection requested. Validating profile and preparing VPN.")
                     reconnectAttempts.set(0)
                     reconnectScheduled.set(false)
                     handlingFailure.set(false)
@@ -114,6 +116,7 @@ class CipherTunnelVpnService : VpnService() {
                     START_NOT_STICKY
                 } else {
                     Log.i(TAG, "A tunnel start is already in progress")
+                    log(ConnectionLogLevel.WARNING, "Ignored duplicate Connect request; tunnel setup is already running.")
                     START_NOT_STICKY
                 }
             }
@@ -127,15 +130,22 @@ class CipherTunnelVpnService : VpnService() {
 
     private fun connect(config: ConnectionConfig) {
         try {
-            config.validationError()?.let { throw IllegalArgumentException(it) }
+            config.validationError()?.let {
+                log(ConnectionLogLevel.ERROR, "Profile validation failed: $it")
+                throw IllegalArgumentException(it)
+            }
             val dnsEndpoint = DnsEndpoint.parse(config.dnsAddress)
                 ?: throw IllegalArgumentException("DNS resolver address is invalid.")
             resolver = dnsEndpoint
+            log(ConnectionLogLevel.INFO, "DNSTT DNS resolver endpoint: ${dnsEndpoint.host}:${dnsEndpoint.port}")
 
+            log(ConnectionLogLevel.INFO, "Requesting Android VPN interface and protected IPv4/IPv6 routes.")
             establishVpnInterface()
             if (!shouldRun.get()) return
+            log(ConnectionLogLevel.SUCCESS, "Android VPN interface established.")
 
             publish(TunnelPhase.CONNECTING, "Starting the encrypted DNSTT transport…")
+            log(ConnectionLogLevel.INFO, "Starting DNSTT for the configured delegated domain; the public key is not logged.")
             val dnstt = Mobile.newClient(
                 dnsEndpoint.toString(),
                 config.tunnelDomain.trim().trimEnd('.'),
@@ -147,16 +157,30 @@ class CipherTunnelVpnService : VpnService() {
             if (dnstt.isRunning != true) {
                 throw IOException("The DNSTT transport did not start.")
             }
+            log(
+                ConnectionLogLevel.INFO,
+                "DNSTT client is running. Waiting for its remote stream; per-query DNS replies and RCODE are not exposed by this client library."
+            )
             if (!shouldRun.get()) return
 
             publish(TunnelPhase.CONNECTING, "Checking the SSH host-key pin and signing in…")
-            val ssh = SshTunnelClient(this)
+            log(ConnectionLogLevel.INFO, "Opening SSH over the DNSTT stream; checking key exchange, host key, and authentication.")
+            val ssh = SshTunnelClient(this) { level, message -> log(level, message) }
             sshTunnelClient = ssh
             if (!ssh.connect(config)) {
-                throw IOException(ssh.lastError ?: "SSH connection failed.")
+                val sshError = ssh.lastError ?: "SSH connection failed."
+                if (
+                    sshError.contains("authentication failed", ignoreCase = true) ||
+                    sshError.contains("host key does not match", ignoreCase = true)
+                ) {
+                    stopWithError(sshError)
+                    return
+                }
+                throw IOException(sshError)
             }
             if (!ssh.isConnected()) throw IOException("The SSH forwarding session is not active.")
             if (!shouldRun.get()) return
+            log(ConnectionLogLevel.SUCCESS, "SSH session authenticated and host key verified.")
 
             isRunning.set(true)
             connectedAtMillis = System.currentTimeMillis()
@@ -167,6 +191,7 @@ class CipherTunnelVpnService : VpnService() {
                 TunnelPhase.CONNECTED,
                 "Connected · SSH host key verified. IPv4 TCP and DNS are routed; other UDP/QUIC and IPv6 are blocked."
             )
+            log(ConnectionLogLevel.SUCCESS, "VPN connected. IPv4 TCP and DNS forwarding are active.")
             vpnLoopThread = Thread({ runVpnLoop() }, "cipher-vpn-packet-loop").apply {
                 isDaemon = true
                 start()
@@ -179,6 +204,7 @@ class CipherTunnelVpnService : VpnService() {
             if (shouldRun.get()) {
                 val message = e.message?.take(240)?.ifBlank { null } ?: "Could not start the tunnel."
                 Log.e(TAG, "Connection setup failed: $message")
+                log(ConnectionLogLevel.ERROR, describeFailure("Connection setup failed", e, message))
                 if (e is IllegalArgumentException) stopWithError(message) else scheduleReconnect(message)
             }
         }
@@ -247,6 +273,7 @@ class CipherTunnelVpnService : VpnService() {
         } catch (e: Exception) {
             if (shouldRun.get()) {
                 Log.e(TAG, "VPN packet loop stopped: ${e.message}")
+                log(ConnectionLogLevel.ERROR, "VPN packet route failed: ${e.message ?: e.javaClass.simpleName}")
                 scheduleReconnect("The VPN packet route stopped unexpectedly.")
             }
         } finally {
@@ -384,6 +411,7 @@ class CipherTunnelVpnService : VpnService() {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "DNS-over-SSH request failed: ${e.message}")
+                log(ConnectionLogLevel.ERROR, describeFailure("DNS-over-SSH request failed", e, e.message ?: "Unknown error"))
             }
         }
     }
@@ -607,12 +635,30 @@ class CipherTunnelVpnService : VpnService() {
         TunnelStatusStore.update(TunnelUiState(phase, message))
     }
 
+    private fun log(level: ConnectionLogLevel, message: String) {
+        ConnectionLogStore.record(level, message)
+    }
+
+    private fun describeFailure(context: String, error: Exception, message: String): String {
+        val details = message.take(240)
+        return when {
+            details.contains("RCODE=2", ignoreCase = true) ->
+                "$context: DNS server returned RCODE=2 (SERVFAIL). Check the resolver, delegated domain, and server."
+            error is java.net.SocketTimeoutException || details.contains("timeout", ignoreCase = true) ->
+                "$context: Timeout. $details"
+            details.contains("auth", ignoreCase = true) ->
+                "$context: Authentication failed. $details"
+            else -> "$context: $details"
+        }
+    }
+
     private fun scheduleReconnect(reason: String) {
         if (!shouldRun.get() || !handlingFailure.compareAndSet(false, true)) return
 
         val attempt = reconnectAttempts.incrementAndGet()
         if (attempt > MAX_RECONNECT_ATTEMPTS) {
             handlingFailure.set(false)
+            log(ConnectionLogLevel.ERROR, "Automatic reconnect limit reached after $MAX_RECONNECT_ATTEMPTS attempts.")
             stopWithError("$reason Automatic retry limit reached. Check the network and server, then retry.")
             return
         }
@@ -622,6 +668,7 @@ class CipherTunnelVpnService : VpnService() {
         isRunning.set(false)
         val delaySeconds = (2 shl (attempt - 1)).coerceAtMost(30)
         val status = "Tunnel interrupted. Retrying in ${delaySeconds}s ($attempt/$MAX_RECONNECT_ATTEMPTS)."
+        log(ConnectionLogLevel.WARNING, "$reason Retrying in ${delaySeconds}s (attempt $attempt of $MAX_RECONNECT_ATTEMPTS).")
         updateNotification(status)
         publish(TunnelPhase.CONNECTING, status)
         reconnectScheduled.set(true)
@@ -663,6 +710,7 @@ class CipherTunnelVpnService : VpnService() {
     }
 
     private fun disconnectByUser() {
+        log(ConnectionLogLevel.WARNING, "Disconnect requested. Cancelling connection/retry and stopping VPN.")
         cancelReconnect()
         shouldRun.set(false)
         cleanupResources()
@@ -671,6 +719,7 @@ class CipherTunnelVpnService : VpnService() {
         reconnectAttempts.set(0)
         handlingFailure.set(false)
         publish(TunnelPhase.DISCONNECTED, "Disconnected. Your device's normal network route is restored.")
+        log(ConnectionLogLevel.SUCCESS, "VPN stopped. Device network route restored.")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -679,6 +728,7 @@ class CipherTunnelVpnService : VpnService() {
         cancelReconnect()
         shouldRun.set(false)
         Log.e(TAG, message)
+        log(ConnectionLogLevel.ERROR, "Tunnel stopped: $message")
         cleanupResources()
         isRunning.set(false)
         publish(TunnelPhase.ERROR, message)
