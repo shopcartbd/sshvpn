@@ -10,18 +10,31 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.ThreadLocalRandom
+import java.util.Locale
 
 /** Measures real DNS UDP response time rather than relying on ICMP ping. */
 data class DnsProbeResult(val endpoint: String, val latencyMillis: Long)
 
 object DnsProbe {
-    private val candidates = listOf(
-        "8.8.8.8:53",
-        "1.1.1.1:53",
-        "9.9.9.9:53",
-        "8.8.4.4:53",
-        "1.0.0.1:53"
-    )
+    private val candidates: List<String> = buildList {
+        val regionCandidates = when (Locale.getDefault().country.uppercase()) {
+            "BD", "PK", "IN", "NP", "LK" -> listOf(
+                "1.1.1.1:53",
+                "8.8.8.8:53",
+                "9.9.9.9:53",
+                "1.0.0.1:53",
+                "8.8.4.4:53"
+            )
+            else -> listOf(
+                "8.8.8.8:53",
+                "1.1.1.1:53",
+                "9.9.9.9:53",
+                "8.8.4.4:53",
+                "1.0.0.1:53"
+            )
+        }
+        addAll(regionCandidates)
+    }
 
     suspend fun detectBest(): DnsProbeResult? = withContext(Dispatchers.IO) {
         coroutineScope {

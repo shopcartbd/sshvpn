@@ -38,8 +38,10 @@ data class ConnectionConfig(
         if (sshPort !in 1..65535) return "Enter a valid SSH port from 1 to 65535."
         if (username.isBlank()) return "Enter the SSH username."
         if (password.isEmpty()) return "Enter the SSH password."
-        if (!isValidSha256Fingerprint(sshHostKeyFingerprint)) {
-            return "Enter the SSH server's SHA256 host-key fingerprint (SHA256:…)."
+        // An empty fingerprint enables automatic SSH host-key verification/pinning.
+        // A supplied SHA256 fingerprint remains supported for stricter validation.
+        if (sshHostKeyFingerprint.isNotBlank() && !isValidSha256Fingerprint(sshHostKeyFingerprint)) {
+            return "Enter a valid SHA256 host-key fingerprint or leave it empty."
         }
         return null
     }

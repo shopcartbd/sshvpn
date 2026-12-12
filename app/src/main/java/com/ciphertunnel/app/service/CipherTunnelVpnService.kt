@@ -63,6 +63,9 @@ class CipherTunnelVpnService : VpnService() {
         Thread(runnable, "cipher-vpn-dns").apply { isDaemon = true }
     }
     private val packetWriteLock = Any()
+    @Volatile private var txBytes: Long = 0
+    @Volatile private var rxBytes: Long = 0
+    @Volatile private var connectedAtMillis: Long = 0
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var vpnOutput: FileOutputStream? = null
@@ -140,6 +143,9 @@ class CipherTunnelVpnService : VpnService() {
             if (!shouldRun.get()) return
 
             isRunning.set(true)
+            connectedAtMillis = System.currentTimeMillis()
+            txBytes = 0
+            rxBytes = 0
             updateNotification("Secure route active")
             publish(
                 TunnelPhase.CONNECTED,
@@ -212,8 +218,14 @@ class CipherTunnelVpnService : VpnService() {
                 if (ip.fragmentOffset != 0 || (ip.flags and 0x01) != 0) continue
 
                 when (ip.protocol) {
-                    6.toByte() -> processTcpPacket(ip, output)
-                    17.toByte() -> processUdpPacket(ip, output)
+                    6.toByte() -> {
+                        txBytes += raw.size.toLong()
+                        processTcpPacket(ip, output)
+                    }
+                    17.toByte() -> {
+                        txBytes += raw.size.toLong()
+                        processUdpPacket(ip, output)
+                    }
                     else -> Unit // ICMP and unsupported protocols are not forwarded.
                 }
 
@@ -354,6 +366,7 @@ class CipherTunnelVpnService : VpnService() {
                     if (shouldRun.get()) {
                         output.write(responseIp.toByteArrayForUdp())
                         output.flush()
+                        rxBytes += responseIp.toByteArrayForUdp().size.toLong()
                     }
                 }
             } catch (e: Exception) {
@@ -473,6 +486,20 @@ class CipherTunnelVpnService : VpnService() {
             if (shouldRun.get() && sshTunnelClient?.isConnected() != true) {
                 stopWithError("The SSH tunnel was interrupted. Tap Start to reconnect.")
                 return
+            }
+            if (shouldRun.get()) {
+                val elapsed = if (connectedAtMillis > 0) {
+                    (System.currentTimeMillis() - connectedAtMillis) / 1000
+                } else 0
+                TunnelStatusStore.update(
+                    TunnelUiState(
+                        TunnelPhase.CONNECTED,
+                        "Connected · SSH host key verified.",
+                        txBytes,
+                        rxBytes,
+                        elapsed
+                    )
+                )
             }
         }
     }

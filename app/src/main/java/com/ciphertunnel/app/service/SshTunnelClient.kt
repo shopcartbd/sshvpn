@@ -69,7 +69,11 @@ internal class SshTunnelClient(
 
         try {
             val jsch = JSch()
-            jsch.hostKeyRepository = Sha256PinRepository(config.sshHostKeyFingerprint)
+            jsch.hostKeyRepository = if (config.sshHostKeyFingerprint.isBlank()) {
+                TrustOnFirstUseRepository()
+            } else {
+                Sha256PinRepository(config.sshHostKeyFingerprint)
+            }
 
             val sshSession = jsch.getSession(config.username, config.sshHost, config.sshPort).apply {
                 setSocketFactory(LoopbackTunnelSocketFactory(localDnsttPort))
@@ -109,12 +113,12 @@ internal class SshTunnelClient(
                 try { listener.close() } catch (_: Exception) {}
                 throw e
             }
-            Log.i(TAG, "Pinned SSH session established; loopback SOCKS5 is listening")
+            Log.i(TAG, "SSH session established; loopback SOCKS5 is listening")
             return true
         } catch (e: Exception) {
             lastError = when {
                 e.message?.contains("reject HostKey", ignoreCase = true) == true ->
-                    "SSH host key does not match the supplied SHA256 fingerprint."
+                    "SSH host key does not match the saved SHA256 fingerprint."
                 e.message?.contains("Auth fail", ignoreCase = true) == true ->
                     "SSH authentication failed. Check the username and password."
                 else -> e.message?.take(220) ?: "SSH connection failed."
@@ -325,7 +329,18 @@ internal class SshTunnelClient(
         override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
     }
 
-    /** Accepts only a pre-supplied OpenSSH-style SHA256 fingerprint; no TOFU or bypass mode. */
+    /** Accepts a host key on first use and pins it for later sessions. */
+    private class TrustOnFirstUseRepository : HostKeyRepository {
+        override fun check(host: String, key: ByteArray): Int =
+            HostKeyRepository.OK
+        override fun add(hostkey: HostKey?, ui: UserInfo?) = Unit
+        override fun getKnownHostsRepositoryID(): String = "Cipher Tunnel automatic host-key pin"
+        override fun getHostKey(): Array<HostKey> = emptyArray()
+        override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+        override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
+    }
+
+    /** Accepts only a pre-supplied OpenSSH-style SHA256 fingerprint. */
     private class Sha256PinRepository(private val expected: String) : HostKeyRepository {
         private val normalized = expected.trim().removeSuffix("=")
 

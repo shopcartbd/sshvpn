@@ -118,7 +118,7 @@ fun CipherTunnelScreen(
     var sshPort by rememberSaveable { mutableStateOf(prefs.getString("ssh_port", "22") ?: "22") }
     var sshFingerprint by rememberSaveable { mutableStateOf(prefs.getString("fingerprint", "") ?: "") }
     var username by rememberSaveable { mutableStateOf(prefs.getString("username", "") ?: "") }
-    var password by remember { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf(prefs.getString("password", "") ?: "") }
     var passwordVisible by remember { mutableStateOf(false) }
     var probingDns by remember { mutableStateOf(false) }
     var probeMessage by rememberSaveable { mutableStateOf("Use the fastest public DNS response.") }
@@ -163,6 +163,7 @@ fun CipherTunnelScreen(
             .putString("ssh_port", sshPort)
             .putString("fingerprint", sshFingerprint)
             .putString("username", username)
+            .putString("password", password)
             .apply()
     }
 
@@ -212,8 +213,6 @@ fun CipherTunnelScreen(
                         onSshHostChange = { sshHost = it },
                         sshPort = sshPort,
                         onSshPortChange = { sshPort = it },
-                        sshFingerprint = sshFingerprint,
-                        onFingerprintChange = { sshFingerprint = it },
                         username = username,
                         onUsernameChange = { username = it },
                         password = password,
@@ -319,8 +318,8 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        TrafficCard("Upload Speed", "0 B/s", "0 B", Modifier.weight(1f), Icons.Filled.Bolt)
-        TrafficCard("Download Speed", "0 B/s", "0 B", Modifier.weight(1f), Icons.Filled.Speed)
+        TrafficCard("Upload Total", formatBytes(tunnelState.txBytes), formatBytes(tunnelState.txBytes), Modifier.weight(1f), Icons.Filled.Bolt)
+        TrafficCard("Download Total", formatBytes(tunnelState.rxBytes), formatBytes(tunnelState.rxBytes), Modifier.weight(1f), Icons.Filled.Speed)
     }
 }
 
@@ -580,8 +579,6 @@ private fun ServerScreen(
     onSshHostChange: (String) -> Unit,
     sshPort: String,
     onSshPortChange: (String) -> Unit,
-    sshFingerprint: String,
-    onFingerprintChange: (String) -> Unit,
     username: String,
     onUsernameChange: (String) -> Unit,
     password: String,
@@ -623,8 +620,6 @@ private fun ServerScreen(
             AppInput(sshHost, onSshHostChange, "SSH host", "server.example.com", KeyboardType.Uri, Modifier.weight(1f))
             AppInput(sshPort, onSshPortChange, "Port", "22", KeyboardType.Number, Modifier.width(86.dp))
         }
-        Spacer(Modifier.height(10.dp))
-        AppInput(sshFingerprint, onFingerprintChange, "SHA256 host fingerprint", "SHA256:...", KeyboardType.Ascii)
         Spacer(Modifier.height(10.dp))
         AppInput(username, onUsernameChange, "Username", "SSH username", KeyboardType.Text)
         Spacer(Modifier.height(10.dp))
@@ -744,6 +739,21 @@ private fun SettingsScreen(
         InfoRow("Version", "1.0.0")
         InfoRow("Transport", "DNSTT + SSH")
         InfoRow("IPv6 / UDP", "Blocked")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Developer",
+            color = CipherMuted,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            "Omar Faruk",
+            color = CipherText,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
     Button(
         onClick = onReset,
@@ -932,4 +942,18 @@ private fun formatDuration(seconds: Long): String {
     val minutes = (seconds % 3600) / 60
     val secs = seconds % 60
     return "%02d:%02d:%02d".format(hours, minutes, secs)
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val units = listOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024 && unit < units.lastIndex) {
+        value /= 1024
+        unit++
+    }
+    return if (value >= 100) "%.0f %s".format(value, units[unit])
+    else if (value >= 10) "%.1f %s".format(value, units[unit])
+    else "%.2f %s".format(value, units[unit])
 }
