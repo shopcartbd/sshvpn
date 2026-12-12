@@ -12,20 +12,11 @@ android {
         applicationId = "com.ciphertunnel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
-    }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = true
         }
     }
 
@@ -44,10 +35,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            isJniDebuggable = false
-            isDebuggable = false
-        }
         release {
             isMinifyEnabled = false
             proguardFiles(
