@@ -26,6 +26,8 @@ data class DnsProbeResult(
 object DnsProbe {
     private val publicResolvers = listOf(
         "58.145.191.174:53",
+        "185.228.168.9:53",
+        "[2404:1c40:1::6]:53",
         "1.1.1.1:53",
         "8.8.8.8:53",
         "9.9.9.9:53",
@@ -35,6 +37,7 @@ object DnsProbe {
 
     suspend fun detectBest(
         context: Context,
+        tunnelDomain: String = "",
         onEvent: (String) -> Unit = {}
     ): DnsProbeResult = withContext(Dispatchers.IO) {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -84,11 +87,21 @@ object DnsProbe {
             }
             .filterNotNull()
         val candidates = (networkResolvers + publicResolvers).distinct()
+        val queryName = tunnelDomain.trim().trimEnd('.')
+            .takeIf(::isValidQueryName)
+            ?: "example.com"
+        onEvent(
+            if (queryName == "example.com") {
+                "Checking DNS resolvers with a standard test domain; enter the tunnel domain for a more relevant check."
+            } else {
+                "Checking DNS resolvers against the configured tunnel domain."
+            }
+        )
         val attempts = coroutineScope {
             candidates.map { candidate ->
                 async {
                     onEvent("Testing DNS resolver $candidate")
-                    val attempt = probe(network, candidate)
+                    val attempt = probe(network, candidate, queryName)
                     onEvent(
                         if (attempt.success == null) {
                             "$candidate: ${attempt.diagnostic}"
@@ -123,7 +136,7 @@ object DnsProbe {
         else -> "Current network"
     }
 
-    private fun probe(network: android.net.Network, rawEndpoint: String): DnsProbeAttempt {
+    private fun probe(network: android.net.Network, rawEndpoint: String, queryName: String): DnsProbeAttempt {
         val endpoint = DnsEndpoint.parse(rawEndpoint)
             ?: return DnsProbeAttempt(null, "Invalid resolver endpoint")
         val address = try {
@@ -132,7 +145,7 @@ object DnsProbe {
             return DnsProbeAttempt(null, "Resolver address failed: ${e.message ?: "lookup failed"}")
         }
         val id = ThreadLocalRandom.current().nextInt(0, 65_536)
-        val query = buildQuery(id)
+        val query = buildQuery(id, queryName)
         val socket = DatagramSocket()
 
         return try {
@@ -175,7 +188,7 @@ object DnsProbe {
         }
     }
 
-    private fun buildQuery(id: Int): ByteArray {
+    private fun buildQuery(id: Int, queryName: String): ByteArray {
         val bytes = ByteArrayOutputStream(64)
         bytes.write((id shr 8) and 0xff)
         bytes.write(id and 0xff)
@@ -186,7 +199,7 @@ object DnsProbe {
         bytes.write(0x00); bytes.write(0x00)
         bytes.write(0x00); bytes.write(0x00)
 
-        "example.com".split('.').forEach { label ->
+        queryName.split('.').forEach { label ->
             val labelBytes = label.toByteArray(Charsets.US_ASCII)
             bytes.write(labelBytes.size)
             bytes.write(labelBytes)
@@ -195,6 +208,13 @@ object DnsProbe {
         bytes.write(0x00); bytes.write(0x01)
         bytes.write(0x00); bytes.write(0x01)
         return bytes.toByteArray()
+    }
+
+    private fun isValidQueryName(name: String): Boolean {
+        if (name.length !in 1..253) return false
+        val labelPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+        val labels = name.split('.')
+        return labels.size >= 2 && labels.all { it.length in 1..63 && labelPattern.matches(it) }
     }
 
     private data class DnsProbeSuccess(val endpoint: String, val latencyMillis: Long)

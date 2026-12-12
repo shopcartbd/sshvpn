@@ -326,7 +326,7 @@ fun CipherTunnelScreen(
                                 probingDns = true
                                 probeMessage = "Checking resolver response times..."
                                 try {
-                                    val result = DnsProbe.detectBest(context) { event ->
+                                    val result = DnsProbe.detectBest(context, tunnelDomain) { event ->
                                         val level = if (
                                             event.contains("RCODE", ignoreCase = true) ||
                                             event.contains("Timeout", ignoreCase = true) ||
@@ -757,7 +757,7 @@ private fun ServerScreen(
 ) {
     ScreenTitle("Server", "SlowDNS and SSH profile")
     Panel {
-        SectionHeading(Icons.Filled.Dns, "DNS resolver", "The numeric DNSTT resolver endpoint.")
+        SectionHeading(Icons.Filled.Dns, "DNS resolver", "Detect tests available resolvers and fills the fastest responding IP.")
         Spacer(Modifier.height(12.dp))
         AppInput(dnsAddress, onDnsChange, "DNS address", "8.8.8.8:53", KeyboardType.Ascii)
         Spacer(Modifier.height(8.dp))
@@ -767,7 +767,7 @@ private fun ServerScreen(
                 if (probingDns) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Filled.Bolt, null, tint = CipherMint, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("DETECT")
+                Text("DETECT & SELECT")
             }
         }
     }
@@ -994,7 +994,7 @@ private fun SettingsScreen(
         SectionHeading(Icons.Filled.Info, "About", "Application and tunnel information.")
         Spacer(Modifier.height(8.dp))
         InfoRow("Application", "Cipher Tunnel")
-        InfoRow("Version", "1.3.0")
+        InfoRow("Version", "1.3.1")
         InfoRow("Transport", "DNSTT + SSH")
         InfoRow("IPv6 / UDP", "Blocked")
         Spacer(Modifier.height(8.dp))
