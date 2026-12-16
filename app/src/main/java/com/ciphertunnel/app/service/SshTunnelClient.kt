@@ -100,6 +100,7 @@ internal class SshTunnelClient(
             }
 
             session = sshSession
+            onLog(ConnectionLogLevel.INFO, "SSH target port from profile=${config.sshPort}, JSch session port=${sshSession.port}.")
             Log.i(TAG, "Starting pinned SSH handshake through the local DNSTT stream")
             onLog(ConnectionLogLevel.INFO, "SSH transport connected to configured endpoint. Starting key exchange and host-key verification.")
             sshSession.connect(CONNECT_TIMEOUT_MS)
