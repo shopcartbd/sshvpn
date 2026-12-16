@@ -18,10 +18,8 @@ data class ConnectionConfig(
     val speedMode: Int = 1
 ) {
     fun validationError(): String? {
-        val dnsEndpoint = DnsEndpoint.parse(dnsAddress)
-        if (dnsEndpoint == null || !dnsEndpoint.isNumericIp()) {
-            return "Enter a numeric DNS resolver IP and port, for example 8.8.8.8:53."
-        }
+        val resolvers = DnsList.parse(dnsAddress)
+        resolvers.error?.let { return it }
 
         val domain = tunnelDomain.trim().trimEnd('.')
         if (!isValidDomain(domain)) {
@@ -117,36 +115,3 @@ data class ConnectionConfig(
     }
 }
 
-data class DnsEndpoint(val host: String, val port: Int) {
-    override fun toString(): String = if (host.contains(':')) "[$host]:$port" else "$host:$port"
-
-    fun isNumericIp(): Boolean {
-        if (host.contains(':')) return host.matches(Regex("^[0-9A-Fa-f:.]+$"))
-        val parts = host.split('.')
-        return parts.size == 4 && parts.all { part ->
-            part.isNotEmpty() && part.all(Char::isDigit) && (part.toIntOrNull() ?: 256) in 0..255
-        }
-    }
-
-    companion object {
-        fun parse(raw: String): DnsEndpoint? {
-            val value = raw.trim()
-            if (value.startsWith('[')) {
-                val close = value.indexOf(']')
-                if (close <= 1 || close + 1 >= value.length || value[close + 1] != ':') return null
-                val host = value.substring(1, close)
-                val port = value.substring(close + 2).toIntOrNull() ?: return null
-                return if (port in 1..65535) DnsEndpoint(host, port) else null
-            }
-
-            val separator = value.lastIndexOf(':')
-            if (separator <= 0 || separator == value.lastIndex) return null
-            val host = value.substring(0, separator).trim()
-            val port = value.substring(separator + 1).toIntOrNull() ?: return null
-            if (host.isBlank() || host.any(Char::isWhitespace) || port !in 1..65535) return null
-            // Unbracketed IPv6 is ambiguous in host:port notation; require [address]:port.
-            if (host.contains(':')) return null
-            return DnsEndpoint(host, port)
-        }
-    }
-}

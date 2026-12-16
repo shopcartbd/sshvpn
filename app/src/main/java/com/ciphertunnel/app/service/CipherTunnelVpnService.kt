@@ -19,6 +19,7 @@ import com.ciphertunnel.app.MainActivity
 import com.ciphertunnel.app.R
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.data.DnsEndpoint
+import com.ciphertunnel.app.data.DnsList
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileInputStream
@@ -134,7 +135,8 @@ class CipherTunnelVpnService : VpnService() {
                 log(ConnectionLogLevel.ERROR, "Profile validation failed: $it")
                 throw IllegalArgumentException(it)
             }
-            val dnsEndpoint = DnsEndpoint.parse(config.dnsAddress)
+            // The DNSTT engine uses one resolver per run; the first valid entry in the list is used.
+            val dnsEndpoint = DnsList.parse(config.dnsAddress).endpoints.firstOrNull()
                 ?: throw IllegalArgumentException("DNS resolver address is invalid.")
             resolver = dnsEndpoint
             log(ConnectionLogLevel.INFO, "DNSTT DNS resolver endpoint: ${dnsEndpoint.host}:${dnsEndpoint.port}")
