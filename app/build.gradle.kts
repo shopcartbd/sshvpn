@@ -23,6 +23,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // dnstt.aar and libv2ray.aar both ship the gomobile runtime library; keep one copy.
+            pickFirsts += setOf("lib/*/libgojni.so")
         }
         resources {
             excludes += setOf(
@@ -81,8 +83,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-// dnstt.aar and libv2ray.aar each bundle the same gomobile runtime (go.Seq, go.Universe, ...).
-// The duplicates are identical runtime code, so the check is relaxed to let both libraries coexist.
-tasks.matching { it.name.startsWith("checkDebug") && it.name.endsWith("DuplicateClasses") }.configureEach {
-    enabled = false
-}
