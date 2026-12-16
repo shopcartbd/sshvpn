@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,12 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -54,7 +50,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,11 +59,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,13 +76,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.data.CredentialVault
+import com.ciphertunnel.app.data.DnsList
 import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.data.ProfileBackup
-import com.ciphertunnel.app.service.TunnelPhase
-import com.ciphertunnel.app.service.TunnelUiState
 import com.ciphertunnel.app.service.ConnectionLogEntry
 import com.ciphertunnel.app.service.ConnectionLogLevel
 import com.ciphertunnel.app.service.ConnectionLogStore
+import com.ciphertunnel.app.service.TunnelPhase
+import com.ciphertunnel.app.service.TunnelUiState
 import com.ciphertunnel.app.ui.theme.CipherBackground
 import com.ciphertunnel.app.ui.theme.CipherBorder
 import com.ciphertunnel.app.ui.theme.CipherDanger
@@ -97,18 +94,16 @@ import com.ciphertunnel.app.ui.theme.CipherSurface
 import com.ciphertunnel.app.ui.theme.CipherSurfaceRaised
 import com.ciphertunnel.app.ui.theme.CipherText
 import com.ciphertunnel.app.ui.theme.CipherViolet
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private enum class AppDestination(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Filled.Home),
+    HOME("Home", Icons.Filled.Shield),
     SERVER("Server", Icons.Filled.Dns),
-    PAYLOAD("Payload", Icons.Filled.Terminal),
-    CONFIGS("Configs", Icons.Filled.Folder),
     LOGS("Logs", Icons.Filled.Terminal),
     SETTINGS("Settings", Icons.Filled.Settings)
 }
@@ -143,9 +138,8 @@ fun CipherTunnelScreen(
     var profileMessage by rememberSaveable { mutableStateOf(initialPassword.second.orEmpty()) }
     var passwordVisible by remember { mutableStateOf(false) }
     var probingDns by remember { mutableStateOf(false) }
-    var probeMessage by rememberSaveable { mutableStateOf("Use the fastest public DNS response.") }
+    var probeMessage by rememberSaveable { mutableStateOf("Detect finds the fastest reachable resolver on this network.") }
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
-    var payload by rememberSaveable { mutableStateOf("GET / HTTP/1.1\\r\\nHost: [host]\\r\\nConnection: Keep-Alive\\r\\n\\r\\n") }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -188,9 +182,9 @@ fun CipherTunnelScreen(
                 .putInt("speed_mode", speedMode)
                 .commit()
             profileMessage = if (saved) {
-                "Configuration saved securely on this device."
+                "Saved securely on this device."
             } else {
-                "Couldn't save the configuration. Check device storage and try again."
+                "Couldn't save the profile. Check device storage and try again."
             }
             saved
         } catch (e: Exception) {
@@ -258,164 +252,190 @@ fun CipherTunnelScreen(
         saveProfile()
     }
 
-    Box(
+    val destination = AppDestination.entries[currentDestination]
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF071422), CipherBackground)
-                )
-            )
+            .background(Brush.verticalGradient(listOf(Color(0xFF0B1A2E), CipherBackground)))
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                if (profileMessage.isNotBlank()) {
-                    Text(
-                        profileMessage,
-                        color = if (profileMessage.startsWith("Couldn't")) CipherDanger else CipherSuccess,
-                        fontSize = 11.sp,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
-                    )
-                }
-                when (AppDestination.entries[currentDestination]) {
-                    AppDestination.HOME -> HomeScreen(
-                        profileName = profileName,
-                        tunnelState = tunnelState,
-                        elapsedSeconds = elapsedSeconds,
-                        speedMode = speedMode,
-                        onSpeedModeChange = { speedMode = it },
-                        canStart = validationError == null,
-                        isConnecting = isConnecting,
-                        isConnected = isConnected,
-                        isError = isError,
-                        validationError = validationError,
-                        onViewLogs = { currentDestination = AppDestination.LOGS.ordinal },
-                        onPrimaryAction = {
-                            if (isConnected || isConnecting) onDisconnect() else onConnect(config)
-                        }
-                    )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            AppHeader(
+                title = when (destination) {
+                    AppDestination.HOME -> "Cipher Tunnel"
+                    AppDestination.SERVER -> "Server"
+                    AppDestination.LOGS -> "Connection logs"
+                    AppDestination.SETTINGS -> "Settings"
+                },
+                subtitle = when (destination) {
+                    AppDestination.HOME -> profileName
+                    AppDestination.SERVER -> "SSH over DNSTT profile"
+                    AppDestination.LOGS -> "Live diagnostics, kept while the app is open"
+                    AppDestination.SETTINGS -> "Profiles, backup and privacy"
+                },
+                phase = tunnelState.phase
+            )
 
-                    AppDestination.SERVER -> ServerScreen(
-                        dnsAddress = dnsAddress,
-                        onDnsChange = { dnsAddress = it },
-                        tunnelDomain = tunnelDomain,
-                        onTunnelDomainChange = { tunnelDomain = it },
-                        publicKey = publicKey,
-                        onPublicKeyChange = { publicKey = it },
-                        sshHost = sshHost,
-                        onSshHostChange = { sshHost = it },
-                        sshPort = sshPort,
-                        onSshPortChange = { sshPort = it },
-                        username = username,
-                        onUsernameChange = { username = it },
-                        password = password,
-                        onPasswordChange = { password = it },
-                        passwordVisible = passwordVisible,
-                        onPasswordVisibleChange = { passwordVisible = it },
-                        probingDns = probingDns,
-                        probeMessage = probeMessage,
-                        onDetectDns = {
-                            coroutineScope.launch {
-                                probingDns = true
-                                probeMessage = "Checking resolver response times..."
-                                try {
-                                    val result = DnsProbe.detectBest(context) { event ->
-                                        val level = if (
-                                            event.contains("RCODE", ignoreCase = true) ||
-                                            event.contains("Timeout", ignoreCase = true) ||
-                                            event.contains("failed", ignoreCase = true)
-                                        ) ConnectionLogLevel.WARNING else ConnectionLogLevel.INFO
-                                        ConnectionLogStore.record(level, event)
-                                    }
-                                    probeMessage = result.message
-                                    ConnectionLogStore.record(
-                                        if (result.endpoint == null) ConnectionLogLevel.WARNING else ConnectionLogLevel.SUCCESS,
-                                        result.message
-                                    )
-                                    result.endpoint?.let { bestEndpoint ->
-                                        dnsAddress = bestEndpoint
-                                        saveProfile()
-                                    }
-                                } catch (e: Exception) {
-                                    probeMessage = "DNS check failed: ${e.message ?: "Check network settings and try again."}"
-                                    ConnectionLogStore.record(ConnectionLogLevel.ERROR, probeMessage)
-                                } finally {
-                                    probingDns = false
-                                }
-                            }
-                        },
-                        onSave = { saveProfile() }
-                    )
-
-                    AppDestination.PAYLOAD -> PayloadScreen(
-                        payload = payload,
-                        onPayloadChange = { payload = it },
-                        sshHost = sshHost,
-                        dnsAddress = dnsAddress
-                    )
-
-                    AppDestination.CONFIGS -> ConfigScreen(
-                        profileName = profileName,
-                        onProfileNameChange = { profileName = it },
-                        tunnelState = tunnelState,
-                        onSave = { saveProfile() },
-                        onImport = { importProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                        onExport = {
-                            val backup = ProfileBackup(
-                                profileName = profileName,
-                                dnsAddress = dnsAddress,
-                                tunnelDomain = tunnelDomain,
-                                publicKey = publicKey,
-                                sshHost = sshHost,
-                                sshPort = sshPort,
-                                sshFingerprint = sshFingerprint,
-                                username = username,
-                                speedMode = speedMode
-                            )
-                            pendingProfileExport = backup.toJson()
-                            val safeName = profileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "profile" }
-                            exportProfileLauncher.launch("$safeName.rv")
-                        },
-                        validationError = validationError
-                    )
-
-                    AppDestination.LOGS -> ConnectionLogsScreen(
-                        entries = connectionLogs,
-                        onClear = { ConnectionLogStore.clear() }
-                    )
-
-                    AppDestination.SETTINGS -> SettingsScreen(
-                        onReset = {
-                            prefs.edit().clear().apply()
-                            dnsAddress = "8.8.8.8:53"
-                            tunnelDomain = ""
-                            publicKey = ""
-                            sshHost = ""
-                            sshPort = "22"
-                            sshFingerprint = ""
-                            username = ""
-                            password = ""
-                            profileName = "My SlowDNS"
-                            speedMode = 1
-                            profileMessage = "Configuration reset."
-                        }
-                    )
-                }
+            if (profileMessage.isNotBlank()) {
+                InlineNotice(
+                    text = profileMessage,
+                    color = if (profileMessage.startsWith("Couldn't")) CipherDanger else CipherSuccess
+                )
             }
 
-            BottomNavigation(
-                selected = AppDestination.entries[currentDestination],
-                onSelected = { currentDestination = it.ordinal }
-            )
+            when (destination) {
+                AppDestination.HOME -> HomeScreen(
+                    profileName = profileName,
+                    tunnelState = tunnelState,
+                    elapsedSeconds = elapsedSeconds,
+                    speedMode = speedMode,
+                    onSpeedModeChange = { speedMode = it },
+                    canStart = validationError == null,
+                    isConnecting = isConnecting,
+                    isConnected = isConnected,
+                    isError = isError,
+                    validationError = validationError,
+                    onViewLogs = { currentDestination = AppDestination.LOGS.ordinal },
+                    onPrimaryAction = {
+                        if (isConnected || isConnecting) onDisconnect() else onConnect(config)
+                    }
+                )
+
+                AppDestination.SERVER -> ServerScreen(
+                    dnsAddress = dnsAddress,
+                    onDnsChange = { dnsAddress = it },
+                    tunnelDomain = tunnelDomain,
+                    onTunnelDomainChange = { tunnelDomain = it },
+                    publicKey = publicKey,
+                    onPublicKeyChange = { publicKey = it },
+                    sshHost = sshHost,
+                    onSshHostChange = { sshHost = it },
+                    sshPort = sshPort,
+                    onSshPortChange = { sshPort = it },
+                    username = username,
+                    onUsernameChange = { username = it },
+                    password = password,
+                    onPasswordChange = { password = it },
+                    passwordVisible = passwordVisible,
+                    onPasswordVisibleChange = { passwordVisible = it },
+                    probingDns = probingDns,
+                    probeMessage = probeMessage,
+                    onDetectDns = {
+                        coroutineScope.launch {
+                            probingDns = true
+                            probeMessage = "Testing resolvers on this network…"
+                            try {
+                                val result = DnsProbe.detectBest(context) { event ->
+                                    val level = if (
+                                        event.contains("RCODE", ignoreCase = true) ||
+                                        event.contains("Timeout", ignoreCase = true) ||
+                                        event.contains("failed", ignoreCase = true)
+                                    ) ConnectionLogLevel.WARNING else ConnectionLogLevel.INFO
+                                    ConnectionLogStore.record(level, event)
+                                }
+                                probeMessage = result.message
+                                ConnectionLogStore.record(
+                                    if (result.endpoint == null) ConnectionLogLevel.WARNING else ConnectionLogLevel.SUCCESS,
+                                    result.message
+                                )
+                                result.endpoint?.let { bestEndpoint ->
+                                    dnsAddress = bestEndpoint
+                                    saveProfile()
+                                }
+                            } catch (e: Exception) {
+                                probeMessage = "DNS check failed: ${e.message ?: "Check network settings and try again."}"
+                                ConnectionLogStore.record(ConnectionLogLevel.ERROR, probeMessage)
+                            } finally {
+                                probingDns = false
+                            }
+                        }
+                    },
+                    onSave = { saveProfile() }
+                )
+
+                AppDestination.LOGS -> LogsScreen(
+                    entries = connectionLogs,
+                    onClear = { ConnectionLogStore.clear() }
+                )
+
+                AppDestination.SETTINGS -> SettingsScreen(
+                    profileName = profileName,
+                    onProfileNameChange = { profileName = it },
+                    onSave = { saveProfile() },
+                    validationError = validationError,
+                    phaseLabel = tunnelState.phase.name.lowercase().replaceFirstChar { it.uppercase() },
+                    onImport = { importProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    onExport = {
+                        val backup = ProfileBackup(
+                            profileName = profileName,
+                            dnsAddress = dnsAddress,
+                            tunnelDomain = tunnelDomain,
+                            publicKey = publicKey,
+                            sshHost = sshHost,
+                            sshPort = sshPort,
+                            sshFingerprint = sshFingerprint,
+                            username = username,
+                            speedMode = speedMode
+                        )
+                        pendingProfileExport = backup.toJson()
+                        val safeName = profileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "profile" }
+                        exportProfileLauncher.launch("$safeName.rv")
+                    },
+                    onReset = {
+                        prefs.edit().clear().apply()
+                        dnsAddress = "8.8.8.8:53"
+                        tunnelDomain = ""
+                        publicKey = ""
+                        sshHost = ""
+                        sshPort = "22"
+                        sshFingerprint = ""
+                        username = ""
+                        password = ""
+                        profileName = "My SlowDNS"
+                        speedMode = 1
+                        profileMessage = "Configuration reset."
+                    }
+                )
+            }
         }
+
+        BottomBar(
+            selected = destination,
+            onSelected = { currentDestination = it.ordinal }
+        )
     }
+}
+
+@Composable
+private fun AppHeader(title: String, subtitle: String, phase: TunnelPhase) {
+    val status = statusFor(phase)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = CipherText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = CipherMuted, fontSize = 12.sp, maxLines = 1)
+        }
+        Pill(text = status.label, color = status.color)
+    }
+}
+
+private data class StatusView(val label: String, val color: Color)
+
+private fun statusFor(phase: TunnelPhase): StatusView = when (phase) {
+    TunnelPhase.CONNECTED -> StatusView("Connected", CipherSuccess)
+    TunnelPhase.CONNECTING -> StatusView("Connecting", CipherViolet)
+    TunnelPhase.ERROR -> StatusView("Attention", CipherDanger)
+    TunnelPhase.DISCONNECTED -> StatusView("Offline", CipherMuted)
 }
 
 @Composable
@@ -433,302 +453,196 @@ private fun HomeScreen(
     onViewLogs: () -> Unit,
     onPrimaryAction: () -> Unit
 ) {
-    Header(profileName = profileName)
+    val status = statusFor(tunnelState.phase)
 
-    ProfileCard(profileName = profileName, tunnelState = tunnelState)
-
-    MainConnectionCard(
-        tunnelState = tunnelState,
-        elapsedSeconds = elapsedSeconds,
-        canStart = canStart,
-        isConnecting = isConnecting,
-        isConnected = isConnected,
-        validationError = validationError,
-        onPrimaryAction = onPrimaryAction
-    )
-
-    if (isError) StatusMessage(tunnelState)
-
-    OutlinedButton(
-        onClick = onViewLogs,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("VIEW CONNECTION LOGS")
-    }
-
-    SpeedCard(selected = speedMode, onSelected = onSpeedModeChange)
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        TrafficCard(
-            "Upload Speed",
-            "${formatBytes(tunnelState.txBytesPerSecond)}/s",
-            "${formatBytes(tunnelState.txBytes)} total",
-            Modifier.weight(1f),
-            Icons.Filled.Bolt
-        )
-        TrafficCard(
-            "Download Speed",
-            "${formatBytes(tunnelState.rxBytesPerSecond)}/s",
-            "${formatBytes(tunnelState.rxBytes)} total",
-            Modifier.weight(1f),
-            Icons.Filled.Speed
-        )
-    }
-}
-
-@Composable
-private fun Header(profileName: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    GlassCard {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(6.dp))
+            ConnectButton(
+                color = status.color,
+                isConnected = isConnected,
+                isConnecting = isConnecting,
+                enabled = isConnected || isConnecting || canStart,
+                onClick = onPrimaryAction
+            )
+            Spacer(Modifier.height(18.dp))
             Text(
-                "CUSTOM SERVER",
+                if (isConnected) formatDuration(elapsedSeconds) else status.label,
                 color = CipherText,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp
+                fontSize = if (isConnected) 30.sp else 18.sp,
+                fontWeight = FontWeight.SemiBold
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                "Encrypted Tunnel Console",
+                tunnelState.message,
                 color = CipherMuted,
-                fontSize = 13.sp
-            )
-        }
-        Icon(
-            Icons.Filled.Settings,
-            contentDescription = "Settings",
-            tint = CipherMint,
-            modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(CipherMint.copy(alpha = 0.12f))
-                .border(1.dp, CipherMint.copy(alpha = 0.28f), CircleShape)
-                .padding(10.dp)
-        )
-    }
-}
-
-@Composable
-private fun ProfileCard(profileName: String, tunnelState: TunnelUiState) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedCornerShape(24.dp))
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(CipherMint.copy(alpha = 0.13f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Filled.Dns, null, tint = CipherMint)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Active Profile", color = CipherMuted, fontSize = 11.sp)
-            Spacer(Modifier.height(3.dp))
-            Text(profileName, color = CipherText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-        ProtocolBadge(if (tunnelState.phase == TunnelPhase.CONNECTED) "SlowDNS" else "dnstt")
-    }
-}
-
-@Composable
-private fun MainConnectionCard(
-    tunnelState: TunnelUiState,
-    elapsedSeconds: Long,
-    canStart: Boolean,
-    isConnecting: Boolean,
-    isConnected: Boolean,
-    validationError: String?,
-    onPrimaryAction: () -> Unit
-) {
-    val connectedColor by animateColorAsState(
-        if (isConnected) CipherSuccess else CipherMint,
-        label = "connectionColor"
-    )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF13243B), Color(0xFF101A2C), Color(0xFF11172A))
-                )
-            )
-            .border(1.dp, Color(0xFF315D73), RoundedCornerShape(26.dp))
-            .padding(18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            StatusChip(
-                text = when (tunnelState.phase) {
-                    TunnelPhase.CONNECTED -> "CONNECTED"
-                    TunnelPhase.CONNECTING -> "CONNECTING"
-                    TunnelPhase.ERROR -> "ATTENTION"
-                    TunnelPhase.DISCONNECTED -> "DISCONNECTED"
-                },
-                color = when (tunnelState.phase) {
-                    TunnelPhase.CONNECTED -> CipherSuccess
-                    TunnelPhase.CONNECTING -> CipherMint
-                    TunnelPhase.ERROR -> CipherDanger
-                    TunnelPhase.DISCONNECTED -> CipherMuted
-                }
-            )
-            StatusChip("AUTO", CipherMint)
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Box(
-            modifier = Modifier
-                .size(190.dp)
-                .clip(CircleShape)
-                .background(connectedColor.copy(alpha = 0.055f))
-                .border(2.dp, connectedColor.copy(alpha = 0.78f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(174.dp)
-                    .clip(CircleShape)
-                    .border(7.dp, connectedColor.copy(alpha = 0.10f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Button(
-                    onClick = onPrimaryAction,
-                    enabled = isConnected || isConnecting || canStart,
-                    modifier = Modifier.size(132.dp),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isConnected || isConnecting) CipherDanger.copy(alpha = 0.15f) else connectedColor.copy(alpha = 0.11f),
-                        contentColor = if (isConnected || isConnecting) CipherDanger else connectedColor,
-                        disabledContainerColor = CipherSurfaceRaised,
-                        disabledContentColor = CipherMuted
-                    )
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Filled.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(38.dp)
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        if (isConnecting) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.height(4.dp))
-                            Text("CANCEL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        } else {
-                            Text(if (isConnected) "DISCONNECT" else "CONNECT", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        Text(formatDuration(elapsedSeconds), color = CipherText, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
-        Text("Duration", color = CipherMuted, fontSize = 11.sp)
-
-        if (!canStart && !isConnecting && !isConnected) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = validationError ?: "Complete the server profile to connect.",
-                color = CipherDanger,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
+            if (!canStart && !isConnecting && !isConnected) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    validationError ?: "Complete the server profile to connect.",
+                    color = CipherDanger,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
-}
 
-@Composable
-private fun SpeedCard(selected: Int, onSelected: (Int) -> Unit) {
-    val modes = listOf("Slow" to "1 flow", "Medium" to "4 flows", "Turbo" to "8 flows")
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedCornerShape(24.dp))
-            .padding(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Speed Mode", color = CipherText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            ProtocolBadge(modes[selected].second)
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (isError) {
+        InlineNotice(text = tunnelState.message, color = CipherDanger)
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        TrafficCard(
+            title = "Upload",
+            speed = "${formatBytes(tunnelState.txBytesPerSecond)}/s",
+            total = "${formatBytes(tunnelState.txBytes)} total",
+            icon = Icons.Filled.Bolt,
+            modifier = Modifier.weight(1f)
+        )
+        TrafficCard(
+            title = "Download",
+            speed = "${formatBytes(tunnelState.rxBytesPerSecond)}/s",
+            total = "${formatBytes(tunnelState.rxBytes)} total",
+            icon = Icons.Filled.Speed,
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    GlassCard {
+        SectionLabel("Speed mode")
+        Spacer(Modifier.height(10.dp))
+        val modes = listOf("Slow" to "1 flow", "Medium" to "4 flows", "Turbo" to "8 flows")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             modes.forEachIndexed { index, mode ->
-                val active = selected == index
-                val activeColor by animateColorAsState(if (active) CipherMint else CipherMuted, label = "speedColor")
+                val active = speedMode == index
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (active) CipherMint.copy(alpha = 0.12f) else CipherSurfaceRaised)
-                        .border(1.dp, if (active) CipherMint else CipherBorder, RoundedCornerShape(18.dp))
-                        .clickable { onSelected(index) }
-                        .padding(vertical = 12.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) CipherMint.copy(alpha = 0.14f) else CipherSurfaceRaised)
+                        .border(1.dp, if (active) CipherMint.copy(alpha = 0.6f) else CipherBorder, RoundedCornerShape(14.dp))
+                        .clickable(enabled = !isConnected && !isConnecting) { onSpeedModeChange(index) }
+                        .padding(vertical = 11.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(mode.first, color = activeColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(3.dp))
+                    Text(mode.first, color = if (active) CipherMint else CipherText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
                     Text(mode.second, color = CipherMuted, fontSize = 10.sp)
                 }
             }
-            Text(
-                "This sets concurrent TCP connection setup only; it cannot increase carrier/server bandwidth.",
-                color = CipherMuted,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(top = 9.dp)
-            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Controls parallel connection setup only. It cannot raise the carrier's or server's bandwidth.",
+            color = CipherMuted,
+            fontSize = 11.sp
+        )
+    }
+
+    OutlinedButton(
+        onClick = onViewLogs,
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, CipherBorder),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherText)
+    ) {
+        Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("View connection logs")
+    }
+}
+
+@Composable
+private fun ConnectButton(
+    color: Color,
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val animated by animateColorAsState(color, label = "connectColor")
+    val label = when {
+        isConnecting -> "Cancel"
+        isConnected -> "Disconnect"
+        else -> "Connect"
+    }
+    Box(
+        modifier = Modifier
+            .size(212.dp)
+            .clip(CircleShape)
+            .background(animated.copy(alpha = 0.07f))
+            .border(1.dp, animated.copy(alpha = 0.35f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(178.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(animated.copy(alpha = 0.24f), CipherSurface)
+                    )
+                )
+                .border(2.dp, animated.copy(alpha = 0.7f), CircleShape)
+                .clickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (isConnecting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(34.dp),
+                        color = animated,
+                        strokeWidth = 3.dp
+                    )
+                } else {
+                    Icon(
+                        if (isConnected) Icons.Filled.Lock else Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = animated,
+                        modifier = Modifier.size(42.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    label.uppercase(),
+                    color = if (enabled) CipherText else CipherMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun TrafficCard(title: String, speed: String, total: String, modifier: Modifier, icon: ImageVector) {
+private fun TrafficCard(
+    title: String,
+    speed: String,
+    total: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
-            .height(120.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedCornerShape(22.dp))
+            .border(1.dp, CipherBorder, RoundedCornerShape(18.dp))
             .padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier.size(34.dp).clip(CircleShape).background(CipherMint.copy(alpha = 0.10f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, tint = CipherMint, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(title, color = CipherMuted, fontSize = 11.sp)
+            Icon(icon, null, tint = CipherMint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(title, color = CipherMuted, fontSize = 12.sp)
         }
         Spacer(Modifier.height(10.dp))
-        Text(speed, color = CipherText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(5.dp))
-        Text(total, color = CipherMuted, fontSize = 10.sp)
+        Text(speed, color = CipherText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(total, color = CipherMuted, fontSize = 11.sp)
     }
 }
 
@@ -755,35 +669,58 @@ private fun ServerScreen(
     onDetectDns: () -> Unit,
     onSave: () -> Unit
 ) {
-    ScreenTitle("Server", "SlowDNS and SSH profile")
-    Panel {
-        SectionHeading(Icons.Filled.Dns, "DNS resolver", "The numeric DNSTT resolver endpoint.")
+    GlassCard {
+        SectionLabel("Engine")
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            EngineTile(title = "SSH + DNSTT", detail = "Available", selected = true, enabled = true, modifier = Modifier.weight(1f))
+            EngineTile(title = "V2Ray", detail = "Coming soon", selected = false, enabled = false, modifier = Modifier.weight(1f))
+        }
+    }
+
+    GlassCard {
+        SectionTitle("DNS resolvers", "Comma separated IPv4 list, for example 8.8.8.8:53, 1.1.1.1:53")
         Spacer(Modifier.height(12.dp))
-        AppInput(dnsAddress, onDnsChange, "DNS address", "8.8.8.8:53", KeyboardType.Ascii)
-        Spacer(Modifier.height(8.dp))
+        AppInput(dnsAddress, onDnsChange, "DNS resolvers", "8.8.8.8:53", KeyboardType.Ascii)
+        DnsList.parse(dnsAddress).error?.let { error ->
+            Spacer(Modifier.height(6.dp))
+            Text(error, color = CipherDanger, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(probeMessage, color = CipherMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = onDetectDns, enabled = !probingDns, shape = RoundedCornerShape(12.dp)) {
-                if (probingDns) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Filled.Bolt, null, tint = CipherMint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onDetectDns,
+                enabled = !probingDns,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherMint)
+            ) {
+                if (probingDns) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = CipherMint, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Bolt, null, modifier = Modifier.size(16.dp))
+                }
                 Spacer(Modifier.width(6.dp))
-                Text("DETECT")
+                Text("Detect")
             }
         }
     }
-    Panel {
-        SectionHeading(Icons.Filled.Key, "SlowDNS details", "Delegated zone and public DNSTT key.")
+
+    GlassCard {
+        SectionTitle("DNSTT", "Delegated tunnel zone and the server's public key")
         Spacer(Modifier.height(12.dp))
         AppInput(tunnelDomain, onTunnelDomainChange, "Tunnel domain", "tunnel.example.com", KeyboardType.Ascii)
         Spacer(Modifier.height(10.dp))
-        AppInput(publicKey, onPublicKeyChange, "DNSTT public key", "64 hexadecimal characters", KeyboardType.Ascii)
+        AppInput(publicKey, onPublicKeyChange, "Public key (64 hex)", "64 hexadecimal characters", KeyboardType.Ascii)
     }
-    Panel {
-        SectionHeading(Icons.Filled.Lock, "SSH account", "The SSH key is pinned on first connection; key changes are rejected.")
+
+    GlassCard {
+        SectionTitle("SSH account", "The host key is pinned on first connect; a changed key is rejected")
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AppInput(sshHost, onSshHostChange, "SSH host", "server.example.com", KeyboardType.Uri, Modifier.weight(1f))
-            AppInput(sshPort, onSshPortChange, "Port", "22", KeyboardType.Number, Modifier.width(86.dp))
+            AppInput(sshPort, onSshPortChange, "Port", "22", KeyboardType.Number, Modifier.width(92.dp))
         }
         Spacer(Modifier.height(10.dp))
         AppInput(username, onUsernameChange, "Username", "SSH username", KeyboardType.Text)
@@ -797,11 +734,16 @@ private fun ServerScreen(
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { onPasswordVisibleChange(!passwordVisible) }) {
-                    Icon(if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null, tint = CipherMuted)
+                    Icon(
+                        if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = CipherMuted
+                    )
                 }
             }
         )
     }
+
     Button(
         onClick = onSave,
         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -810,127 +752,78 @@ private fun ServerScreen(
     ) {
         Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("SAVE SERVER PROFILE", fontWeight = FontWeight.Bold)
+        Text("Save server profile", fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun PayloadScreen(payload: String, onPayloadChange: (String) -> Unit, sshHost: String, dnsAddress: String) {
-    ScreenTitle("Payload", "Transport status")
-    Panel {
-        SectionHeading(Icons.Filled.Terminal, "HTTP payload preview", "Not used by the DNSTT + SSH transport.")
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = payload,
-            onValueChange = onPayloadChange,
-            modifier = Modifier.fillMaxWidth().height(220.dp),
-            textStyle = androidx.compose.ui.text.TextStyle(color = CipherText, fontSize = 12.sp),
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = CipherMint,
-                unfocusedBorderColor = CipherBorder,
-                cursorColor = CipherMint
-            )
-        )
-    }
-    Panel {
-        SectionHeading(Icons.Filled.Info, "Connection mapping", "Payload placeholders are resolved locally.")
-        Spacer(Modifier.height(10.dp))
-        InfoRow("SSH target", sshHost.ifBlank { "Not configured" })
-        InfoRow("DNS resolver", dnsAddress)
-        InfoRow("[host]", "Uses configured tunnel domain")
-        Text(
-            "This text is saved only as a local preview. It is not injected into DNS, TLS, or SSH traffic.",
-            color = CipherMuted,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-    }
-}
-
-@Composable
-private fun ConfigScreen(
-    profileName: String,
-    onProfileNameChange: (String) -> Unit,
-    tunnelState: TunnelUiState,
-    onSave: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    validationError: String?
+private fun EngineTile(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    ScreenTitle("Configs", "Profiles and backups")
-    Panel {
-        SectionHeading(Icons.Filled.Folder, "Active configuration", "Save this device's current server profile.")
-        Spacer(Modifier.height(12.dp))
-        AppInput(profileName, onProfileNameChange, "Profile name", "My SlowDNS")
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onSave, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
-            Text("SAVE CURRENT PROFILE", fontWeight = FontWeight.Bold)
-        }
-    }
-    Panel {
-        SectionHeading(Icons.Filled.Shield, "Profile backup", "Import or export a .rv JSON profile.")
-        Spacer(Modifier.height(8.dp))
-        InfoRow("VPN status", tunnelState.phase.name.lowercase().replaceFirstChar { it.uppercase() })
-        InfoRow("Validation", validationError ?: "Ready")
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) CipherMint.copy(alpha = 0.12f) else CipherSurfaceRaised)
+            .border(1.dp, if (selected) CipherMint.copy(alpha = 0.6f) else CipherBorder, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Text(
-            "Backups never include the SSH password. Enter it again after importing.",
-            color = CipherMuted,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(vertical = 8.dp)
+            title,
+            color = if (enabled) CipherText else CipherMuted,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
         )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
-                Text("IMPORT .RV / .TXT")
-            }
-            OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
-                Text("EXPORT .RV")
-            }
-        }
+        Spacer(Modifier.height(3.dp))
+        Text(detail, color = if (selected) CipherMint else CipherMuted, fontSize = 10.sp)
     }
 }
 
 @Composable
-private fun ConnectionLogsScreen(
+private fun LogsScreen(
     entries: List<ConnectionLogEntry>,
     onClear: () -> Unit
 ) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    ScreenTitle("Connection Logs", "Live tunnel diagnostics · newest first")
-    Panel {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${entries.size} events · kept only while the app is open",
+                "${entries.size} events",
                 color = CipherMuted,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(onClick = onClear, enabled = entries.isNotEmpty(), shape = RoundedCornerShape(12.dp)) {
-                Text("CLEAR")
+            OutlinedButton(
+                onClick = onClear,
+                enabled = entries.isNotEmpty(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Clear")
             }
         }
+        Spacer(Modifier.height(6.dp))
         Text(
-            "Secrets and payload contents are not logged. DNS details depend on what the transport exposes.",
+            "Passwords and payload contents are never logged.",
             color = CipherMuted,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(top = 6.dp)
+            fontSize = 11.sp
         )
     }
 
     if (entries.isEmpty()) {
-        Panel {
+        GlassCard {
             Text(
-                "No connection events yet. Tap Connect; progress and errors will appear here.",
+                "No events yet. Press Connect on the Home screen; progress and errors appear here.",
                 color = CipherMuted,
-                fontSize = 12.sp
+                fontSize = 13.sp
             )
         }
     } else {
-        entries.takeLast(120).asReversed().forEach { entry ->
+        entries.takeLast(150).asReversed().forEach { entry ->
             LogEntryRow(entry, timeFormatter)
         }
     }
@@ -941,97 +834,121 @@ private fun LogEntryRow(entry: ConnectionLogEntry, timeFormatter: SimpleDateForm
     val color = when (entry.level) {
         ConnectionLogLevel.INFO -> CipherMuted
         ConnectionLogLevel.SUCCESS -> CipherSuccess
-        ConnectionLogLevel.WARNING -> CipherMint
+        ConnectionLogLevel.WARNING -> CipherViolet
         ConnectionLogLevel.ERROR -> CipherDanger
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .border(1.dp, CipherBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Text(
-            timeFormatter.format(Date(entry.timestampMillis)),
-            color = CipherMuted,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(end = 9.dp, top = 1.dp)
-        )
-        Text(
-            entry.level.name,
-            color = color,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(end = 8.dp, top = 1.dp)
-        )
-        Text(entry.message, color = CipherText, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Column(horizontalAlignment = Alignment.Start) {
+            Text(timeFormatter.format(Date(entry.timestampMillis)), color = CipherMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(3.dp))
+            Text(entry.level.name, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(entry.message, color = CipherText, fontSize = 12.sp, modifier = Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun SettingsScreen(
+    profileName: String,
+    onProfileNameChange: (String) -> Unit,
+    onSave: () -> Unit,
+    validationError: String?,
+    phaseLabel: String,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
     onReset: () -> Unit
 ) {
-    ScreenTitle("Settings", "Tunnel behavior and privacy")
-    Panel {
-        SectionHeading(Icons.Filled.Settings, "Tunnel behavior", "What this build currently supports.")
+    GlassCard {
+        SectionTitle("Profile", "The name shown on the Home screen")
+        Spacer(Modifier.height(12.dp))
+        AppInput(profileName, onProfileNameChange, "Profile name", "My SlowDNS")
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onSave,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherMint)
+        ) {
+            Text("Save profile", fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    GlassCard {
+        SectionTitle("Backup", "Import or export a .rv profile. Passwords are never included.")
+        Spacer(Modifier.height(10.dp))
+        InfoLine("Tunnel status", phaseLabel)
+        InfoLine("Validation", validationError ?: "Ready to connect")
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onImport,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherText)
+            ) {
+                Icon(Icons.Filled.Folder, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import")
+            }
+            OutlinedButton(
+                onClick = onExport,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherText)
+            ) {
+                Icon(Icons.Filled.Key, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Export")
+            }
+        }
+    }
+
+    GlassCard {
+        SectionTitle("About", "Cipher Tunnel")
         Spacer(Modifier.height(8.dp))
-        InfoRow("DNS while connected", "Routed through SSH")
-        InfoRow("Other UDP / IPv6", "Blocked")
-        InfoRow("Reconnect after tunnel loss", "Up to 5 retries")
-        InfoRow("SSH keepalive", "15 sec; 3 missed replies")
-        InfoRow("Xiaomi battery control", "May need system settings")
+        InfoLine("Version", "1.3.0")
+        InfoLine("Transport", "DNSTT + SSH")
+        InfoLine("IPv6 / UDP", "Blocked")
+        InfoLine("Developer", "Omar Faruk")
+        Spacer(Modifier.height(8.dp))
         Text(
-            "The app cannot create mobile data access. A valid Wi-Fi connection or active mobile data plan is required.",
+            "The app needs a working Wi-Fi or mobile data connection. It cannot create data access on its own.",
             color = CipherMuted,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 8.dp)
+            fontSize = 11.sp
         )
     }
-    Panel {
-        SectionHeading(Icons.Filled.Info, "About", "Application and tunnel information.")
-        Spacer(Modifier.height(8.dp))
-        InfoRow("Application", "Cipher Tunnel")
-        InfoRow("Version", "1.3.0")
-        InfoRow("Transport", "DNSTT + SSH")
-        InfoRow("IPv6 / UDP", "Blocked")
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Developer",
-            color = CipherMuted,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            "Omar Faruk",
-            color = CipherText,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
+
     Button(
         onClick = onReset,
         modifier = Modifier.fillMaxWidth().height(50.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = CipherDanger.copy(alpha = 0.16f), contentColor = CipherDanger)
+        colors = ButtonDefaults.buttonColors(
+            containerColor = CipherDanger.copy(alpha = 0.14f),
+            contentColor = CipherDanger
+        )
     ) {
-        Text("RESET SAVED CONFIGURATION", fontWeight = FontWeight.Bold)
+        Text("Reset saved configuration", fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun BottomNavigation(selected: AppDestination, onSelected: (AppDestination) -> Unit) {
+private fun BottomBar(selected: AppDestination, onSelected: (AppDestination) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .background(Color(0xFF101827).copy(alpha = 0.98f))
-            .border(BorderStroke(1.dp, CipherBorder))
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .background(CipherSurface)
+            .border(1.dp, CipherBorder)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
         AppDestination.entries.forEach { destination ->
@@ -1041,59 +958,97 @@ private fun BottomNavigation(selected: AppDestination, onSelected: (AppDestinati
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (active) CipherMint.copy(alpha = 0.10f) else Color.Transparent)
+                    .background(if (active) CipherMint.copy(alpha = 0.12f) else Color.Transparent)
                     .clickable { onSelected(destination) }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(destination.icon, destination.label, tint = color, modifier = Modifier.size(21.dp))
-                Spacer(Modifier.height(4.dp))
-                Text(destination.label, color = color, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                Icon(destination.icon, destination.label, tint = color, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    destination.label,
+                    color = color,
+                    fontSize = 11.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ScreenTitle(title: String, subtitle: String) {
-    Column(modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)) {
-        Text(title, color = CipherText, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(3.dp))
-        Text(subtitle, color = CipherMuted, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun Panel(content: @Composable ColumnScope.() -> Unit) {
+private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedBorderShape(22.dp))
-            .padding(16.dp),
+            .border(1.dp, CipherBorder, RoundedCornerShape(22.dp))
+            .padding(18.dp),
         content = content
     )
 }
 
 @Composable
-private fun RoundedBorderShape(radius: androidx.compose.ui.unit.Dp) = RoundedCornerShape(radius)
+private fun SectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = CipherMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.2.sp
+    )
+}
 
 @Composable
-private fun SectionHeading(icon: ImageVector, title: String, subtitle: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(CipherMint.copy(alpha = 0.11f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, null, tint = CipherMint, modifier = Modifier.size(18.dp))
-        }
+private fun SectionTitle(title: String, subtitle: String) {
+    Column {
+        Text(title, color = CipherText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, color = CipherMuted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun InlineNotice(text: String, color: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(color.copy(alpha = 0.10f))
+            .border(1.dp, color.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.Info, null, tint = color, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
-        Column {
-            Text(title, color = CipherText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = CipherMuted, fontSize = 10.sp)
-        }
+        Text(text, color = CipherText, fontSize = 12.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun Pill(text: String, color: Color) {
+    Text(
+        text,
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(color.copy(alpha = 0.12f))
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        color = color,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = CipherMuted, fontSize = 12.sp)
+        Text(value, color = CipherText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1112,14 +1067,14 @@ private fun AppInput(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
-        label = { Text(label, fontSize = 11.sp) },
-        placeholder = { Text(placeholder, color = CipherMuted, fontSize = 11.sp) },
+        label = { Text(label, fontSize = 12.sp) },
+        placeholder = { Text(placeholder, color = CipherMuted, fontSize = 12.sp) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         visualTransformation = visualTransformation,
         trailingIcon = trailingIcon,
-        shape = RoundedCornerShape(15.dp),
-        textStyle = androidx.compose.ui.text.TextStyle(color = CipherText, fontSize = 13.sp),
+        shape = RoundedCornerShape(14.dp),
+        textStyle = androidx.compose.ui.text.TextStyle(color = CipherText, fontSize = 14.sp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = CipherText,
             unfocusedTextColor = CipherText,
@@ -1130,49 +1085,6 @@ private fun AppInput(
             cursorColor = CipherMint
         )
     )
-}
-
-@Composable
-private fun StatusChip(text: String, color: Color) {
-    Text(
-        text,
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(color.copy(alpha = 0.11f)).padding(horizontal = 10.dp, vertical = 7.dp),
-        color = color,
-        fontSize = 9.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.1.sp
-    )
-}
-
-@Composable
-private fun ProtocolBadge(text: String) {
-    Text(
-        text,
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(CipherMint.copy(alpha = 0.10f)).border(1.dp, CipherMint.copy(alpha = 0.30f), RoundedCornerShape(20.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-        color = CipherMint,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Bold
-    )
-}
-
-@Composable
-private fun StatusMessage(state: TunnelUiState) {
-    val color = if (state.phase == TunnelPhase.ERROR) CipherDanger else CipherSuccess
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(color.copy(alpha = 0.09f)).border(1.dp, color.copy(alpha = 0.20f), RoundedCornerShape(16.dp)).padding(13.dp)
-    ) {
-        Icon(if (state.phase == TunnelPhase.ERROR) Icons.Filled.Info else Icons.Filled.CheckCircle, null, tint = color, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(9.dp))
-        Text(state.message, color = CipherText, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = CipherMuted, fontSize = 11.sp)
-        Text(value, color = CipherText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 private fun formatDuration(seconds: Long): String {
