@@ -2,6 +2,9 @@ name: Build Xray library (AndroidLibXrayLite)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - claude/xray-engine
 
 jobs:
   build:
