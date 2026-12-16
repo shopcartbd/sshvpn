@@ -61,6 +61,9 @@ jobs:
             -replace=www.bamsoftware.com/git/dnstt.git=./dnstt
           # Blank import so `go mod tidy` keeps the DNSTT requirement.
           printf 'package libv2ray\n\nimport _ "www.bamsoftware.com/git/dnstt.git/mobile"\n' > dnstt_link.go
+          # genproto was split into two modules that the two dependency graphs resolve
+          # differently; pin both to one version so package imports are not ambiguous.
+          go get google.golang.org/genproto@latest google.golang.org/genproto/googleapis/rpc@latest
           gomobile init
           go mod tidy
           # Surface the real compile/load error for the DNSTT package before gomobile hides it.
