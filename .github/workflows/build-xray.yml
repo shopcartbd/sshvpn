@@ -61,6 +61,9 @@ jobs:
             -replace=www.bamsoftware.com/git/dnstt.git=./dnstt
           gomobile init
           go mod tidy
+          # Surface the real compile/load error for the DNSTT package before gomobile hides it.
+          go list -e -f '{{.ImportPath}} files={{len .GoFiles}} err={{.Error}} deps={{.DepsErrors}}' www.bamsoftware.com/git/dnstt.git/mobile
+          go build -v www.bamsoftware.com/git/dnstt.git/mobile
           gomobile bind -v -androidapi 24 -trimpath \
             -ldflags='-s -w -buildid= -checklinkname=0' \
             -o libv2ray.aar ./ www.bamsoftware.com/git/dnstt.git/mobile
