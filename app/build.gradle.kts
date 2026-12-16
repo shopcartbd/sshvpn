@@ -60,6 +60,9 @@ android {
 
 dependencies {
     implementation(files("libs/dnstt.aar"))
+    // Xray engine, added by the build-xray workflow. Optional so the app still builds without it.
+    val libv2ray = file("libs/libv2ray.aar")
+    if (libv2ray.exists()) implementation(files(libv2ray))
     implementation("com.github.mwiede:jsch:2.28.9")
 
     implementation("androidx.core:core-ktx:1.15.0")

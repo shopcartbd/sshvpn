@@ -6,6 +6,9 @@ on:
     branches:
       - claude/xray-engine
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -60,3 +63,17 @@ jobs:
           name: libv2ray-aar
           path: xray-binding/libv2ray*.aar
           if-no-files-found: error
+
+      - name: Place the library in the app and commit it to this branch
+        run: |
+          mkdir -p app/libs
+          cp -v xray-binding/libv2ray*.aar app/libs/libv2ray.aar
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/libs/libv2ray.aar
+          if git diff --cached --quiet; then
+            echo "Library unchanged."
+          else
+            git commit -m "Add libv2ray.aar built from AndroidLibXrayLite"
+            git push origin HEAD:"${GITHUB_REF_NAME}"
+          fi
