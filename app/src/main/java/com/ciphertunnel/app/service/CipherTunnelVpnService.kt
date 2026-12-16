@@ -138,7 +138,17 @@ class CipherTunnelVpnService : VpnService() {
                 throw IllegalArgumentException(it)
             }
             if (config.engine == ConnectionConfig.ENGINE_V2RAY) {
-                connectXray(config)
+                // Catch Throwable: a missing native symbol surfaces as UnsatisfiedLinkError (an Error),
+                // which would otherwise kill the whole app. Report it in Logs instead.
+                try {
+                    connectXray(config)
+                } catch (t: Throwable) {
+                    val message = "V2Ray engine failed to start: ${t.javaClass.simpleName}: ${t.message ?: "no details"}"
+                    Log.e(TAG, message, t)
+                    log(ConnectionLogLevel.ERROR, message)
+                    runCatching { xrayEngine?.stop() }
+                    stopWithError(message.take(240))
+                }
                 return
             }
             // Each resolver in the list is tried in order until one completes the DNSTT start.
