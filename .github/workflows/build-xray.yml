@@ -53,25 +53,21 @@ jobs:
           mkdir -p assets data
           bash gen_assets.sh download
           cp -v data/*.dat assets/
-          # Put the DNSTT Go source into the same module so one gomobile bind produces
-          # one native library containing both the Xray (libv2ray) and DNSTT (mobile) packages.
-          cp -r "$GITHUB_WORKSPACE/third_party/dnstt-go" dnstt
-          go mod edit \
-            -require=www.bamsoftware.com/git/dnstt.git@v0.0.0 \
-            -replace=www.bamsoftware.com/git/dnstt.git=./dnstt
-          # Blank import so `go mod tidy` keeps the DNSTT requirement.
-          printf 'package libv2ray\n\nimport _ "www.bamsoftware.com/git/dnstt.git/mobile"\n' > dnstt_link.go
-          # genproto was split into two modules that the two dependency graphs resolve
-          # differently; pin both to one version so package imports are not ambiguous.
-          go get google.golang.org/genproto@latest google.golang.org/genproto/googleapis/rpc@latest
+          # Copy only the DNSTT packages the mobile binding needs (dns, noise, turbotunnel, mobile)
+          # into this module, so DNSTT's large module graph (and its genproto conflict) is not pulled in.
+          mkdir -p dnstt
+          for d in dns noise turbotunnel mobile; do
+            cp -r "$GITHUB_WORKSPACE/third_party/dnstt-go/$d" "dnstt/$d"
+          done
+          find dnstt -name '*.go' -exec sed -i 's#www.bamsoftware.com/git/dnstt.git/#github.com/2dust/AndroidLibXrayLite/dnstt/#g' {} +
+          go get github.com/flynn/noise@v1.0.0 github.com/xtaci/kcp-go/v5@v5.6.8 github.com/xtaci/smux@v1.5.24 golang.org/x/crypto@v0.47.0
           gomobile init
           go mod tidy
           # Surface the real compile/load error for the DNSTT package before gomobile hides it.
-          go list -e -f '{{.ImportPath}} files={{len .GoFiles}} err={{.Error}} deps={{.DepsErrors}}' www.bamsoftware.com/git/dnstt.git/mobile
-          go build -v www.bamsoftware.com/git/dnstt.git/mobile
+          go build -v ./dnstt/mobile
           gomobile bind -v -androidapi 24 -trimpath \
             -ldflags='-s -w -buildid= -checklinkname=0' \
-            -o libv2ray.aar ./ www.bamsoftware.com/git/dnstt.git/mobile
+            -o libv2ray.aar ./ ./dnstt/mobile
 
       - name: Upload libv2ray.aar
         uses: actions/upload-artifact@v4
