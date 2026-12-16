@@ -135,11 +135,14 @@ class CipherTunnelVpnService : VpnService() {
                 log(ConnectionLogLevel.ERROR, "Profile validation failed: $it")
                 throw IllegalArgumentException(it)
             }
-            // The DNSTT engine uses one resolver per run; the first valid entry in the list is used.
-            val dnsEndpoint = DnsList.parse(config.dnsAddress).endpoints.firstOrNull()
-                ?: throw IllegalArgumentException("DNS resolver address is invalid.")
-            resolver = dnsEndpoint
-            log(ConnectionLogLevel.INFO, "DNSTT DNS resolver endpoint: ${dnsEndpoint.host}:${dnsEndpoint.port}")
+            // Each resolver in the list is tried in order until one completes the DNSTT start.
+            val endpoints = DnsList.parse(config.dnsAddress).endpoints
+            if (endpoints.isEmpty()) throw IllegalArgumentException("DNS resolver address is invalid.")
+            resolver = endpoints.first()
+            log(
+                ConnectionLogLevel.INFO,
+                "DNS resolvers to try, in order: ${endpoints.joinToString(", ") { it.toString() }}"
+            )
 
             log(ConnectionLogLevel.INFO, "Requesting Android VPN interface and protected IPv4/IPv6 routes.")
             establishVpnInterface()
@@ -148,17 +151,34 @@ class CipherTunnelVpnService : VpnService() {
 
             publish(TunnelPhase.CONNECTING, "Starting the encrypted DNSTT transport…")
             log(ConnectionLogLevel.INFO, "Starting DNSTT for the configured delegated domain; the public key is not logged.")
-            val dnstt = Mobile.newClient(
-                dnsEndpoint.toString(),
-                config.tunnelDomain.trim().trimEnd('.'),
-                config.publicKey.trim(),
-                "127.0.0.1:${SshTunnelClient.DNSTT_TCP_PORT}"
-            )
-            dnsttClient = dnstt
-            dnstt.start()
-            if (dnstt.isRunning != true) {
-                throw IOException("The DNSTT transport did not start.")
+            var dnstt: mobile.DnsttClient? = null
+            for (endpoint in endpoints) {
+                if (!shouldRun.get()) return
+                log(ConnectionLogLevel.INFO, "Trying DNSTT through resolver ${endpoint}.")
+                val candidate = Mobile.newClient(
+                    endpoint.toString(),
+                    config.tunnelDomain.trim().trimEnd('.'),
+                    config.publicKey.trim(),
+                    "127.0.0.1:${SshTunnelClient.DNSTT_TCP_PORT}"
+                )
+                dnsttClient = candidate
+                try {
+                    candidate.start()
+                    if (candidate.isRunning == true) {
+                        dnstt = candidate
+                        resolver = endpoint
+                        log(ConnectionLogLevel.SUCCESS, "DNSTT started through resolver $endpoint.")
+                        break
+                    }
+                    log(ConnectionLogLevel.WARNING, "Resolver $endpoint did not start the tunnel.")
+                } catch (e: Exception) {
+                    log(ConnectionLogLevel.WARNING, "Resolver $endpoint failed: ${e.message ?: "unknown error"}")
+                }
+                runCatching { candidate.stop() }
             }
+            val started = dnstt
+                ?: throw IOException("No DNS resolver started the DNSTT tunnel. Run the connection check to see which resolvers answer.")
+            dnsttClient = started
             log(
                 ConnectionLogLevel.INFO,
                 "DNSTT client is running. Waiting for its remote stream; per-query DNS replies and RCODE are not exposed by this client library."
