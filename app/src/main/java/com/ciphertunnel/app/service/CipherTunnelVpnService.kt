@@ -242,7 +242,9 @@ class CipherTunnelVpnService : VpnService() {
             if (shouldRun.get()) {
                 val message = e.message?.take(240)?.ifBlank { null } ?: "Could not start the tunnel."
                 Log.e(TAG, "Connection setup failed: $message")
-                log(ConnectionLogLevel.ERROR, describeFailure("Connection setup failed", e, message))
+                val origin = e.stackTrace.firstOrNull { it.className.startsWith("com.ciphertunnel") }
+                    ?.let { " (at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber})" } ?: ""
+                log(ConnectionLogLevel.ERROR, describeFailure("Connection setup failed", e, message) + origin)
                 if (e is IllegalArgumentException) stopWithError(message) else scheduleReconnect(message)
             }
         }
