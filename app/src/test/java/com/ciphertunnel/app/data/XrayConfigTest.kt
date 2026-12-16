@@ -1,7 +1,6 @@
 package com.ciphertunnel.app.data
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,7 +15,7 @@ class XrayConfigTest {
         )!!
         val result = XrayConfig.build(link)
         assertNull(result.error)
-        val json = assertNotNull(result.json)
+        val json = result.json!!
         assertTrue(json.contains("\"protocol\":\"vless\""))
         assertTrue(json.contains("\"address\":\"example.com\",\"port\":443"))
         assertTrue(json.contains("\"id\":\"$uuid\""))
@@ -27,7 +26,7 @@ class XrayConfigTest {
     @Test
     fun buildsTrojanTcpTlsConfig() {
         val link = V2RayLink.parse("trojan://secret-pass@example.com:8443?security=tls")!!
-        val json = assertNotNull(XrayConfig.build(link).json)
+        val json = XrayConfig.build(link).json!!
         assertTrue(json.contains("\"protocol\":\"trojan\""))
         assertTrue(json.contains("\"password\":\"secret-pass\""))
         assertTrue(json.contains("\"network\":\"tcp\""))
@@ -37,7 +36,7 @@ class XrayConfigTest {
     @Test
     fun servesSniFallbackToAddress() {
         val link = V2RayLink.parse("trojan://pass@example.com:443?security=tls")!!
-        val json = assertNotNull(XrayConfig.build(link).json)
+        val json = XrayConfig.build(link).json!!
         assertTrue(json.contains("\"serverName\":\"example.com\""))
     }
 
