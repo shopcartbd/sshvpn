@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.data.CredentialVault
+import com.ciphertunnel.app.data.DnsDiagnostics
 import com.ciphertunnel.app.data.DnsList
 import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.data.ProfileBackup
@@ -94,8 +95,10 @@ import com.ciphertunnel.app.ui.theme.CipherSurface
 import com.ciphertunnel.app.ui.theme.CipherSurfaceRaised
 import com.ciphertunnel.app.ui.theme.CipherText
 import com.ciphertunnel.app.ui.theme.CipherViolet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -141,6 +144,8 @@ fun CipherTunnelScreen(
     var probeMessage by rememberSaveable { mutableStateOf("Detect finds the fastest reachable resolver on this network.") }
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    var diagnosing by remember { mutableStateOf(false) }
+    var diagnosticLines by remember { mutableStateOf<List<String>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
 
     val config = ConnectionConfig(
@@ -355,6 +360,19 @@ fun CipherTunnelScreen(
                             } finally {
                                 probingDns = false
                             }
+                        }
+                    },
+                    diagnosing = diagnosing,
+                    diagnosticLines = diagnosticLines,
+                    onRunDiagnostics = {
+                        coroutineScope.launch {
+                            diagnosing = true
+                            val lines = withContext(Dispatchers.IO) {
+                                runTunnelDiagnostics(dnsAddress, tunnelDomain, publicKey)
+                            }
+                            diagnosticLines = lines
+                            diagnosing = false
+                            lines.forEach { ConnectionLogStore.record(ConnectionLogLevel.INFO, "Diagnostics: $it") }
                         }
                     },
                     onSave = { saveProfile() }
@@ -667,6 +685,9 @@ private fun ServerScreen(
     probingDns: Boolean,
     probeMessage: String,
     onDetectDns: () -> Unit,
+    diagnosing: Boolean,
+    diagnosticLines: List<String>,
+    onRunDiagnostics: () -> Unit,
     onSave: () -> Unit
 ) {
     GlassCard {
@@ -713,6 +734,43 @@ private fun ServerScreen(
         AppInput(tunnelDomain, onTunnelDomainChange, "Tunnel domain", "tunnel.example.com", KeyboardType.Ascii)
         Spacer(Modifier.height(10.dp))
         AppInput(publicKey, onPublicKeyChange, "Public key (64 hex)", "64 hexadecimal characters", KeyboardType.Ascii)
+    }
+
+    GlassCard {
+        SectionTitle("Connection check", "Tests each resolver and the tunnel zone before you connect")
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onRunDiagnostics,
+            enabled = !diagnosing,
+            modifier = Modifier.fillMaxWidth().height(46.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherMint)
+        ) {
+            if (diagnosing) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = CipherMint, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Checking…")
+            } else {
+                Icon(Icons.Filled.Info, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Run connection check")
+            }
+        }
+        if (diagnosticLines.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            diagnosticLines.forEach { line ->
+                Text(
+                    line,
+                    color = when {
+                        line.startsWith("✓") -> CipherSuccess
+                        line.startsWith("✗") || line.contains("✗") -> CipherDanger
+                        else -> CipherMuted
+                    },
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+        }
     }
 
     GlassCard {
@@ -1085,6 +1143,52 @@ private fun AppInput(
             cursorColor = CipherMint
         )
     )
+}
+
+/**
+ * Runs the checks that Kotlin can do on its own: key format, each resolver, and the tunnel zone.
+ * Blocking network calls; call from a background dispatcher.
+ */
+private fun runTunnelDiagnostics(dnsInput: String, zoneInput: String, keyInput: String): List<String> {
+    val lines = mutableListOf<String>()
+    val key = keyInput.trim()
+    lines += if (Regex("^[0-9a-fA-F]{64}$").matches(key)) {
+        "✓ Public key format is valid (64 hex characters)."
+    } else {
+        "✗ Public key must be exactly 64 hex characters."
+    }
+
+    val zone = zoneInput.trim().trimEnd('.')
+    if (zone.isBlank() || !zone.contains('.')) {
+        lines += "✗ Tunnel domain must be a zone such as t.example.com."
+        return lines
+    }
+    lines += "• Tunnel zone: $zone"
+
+    val resolvers = DnsList.parse(dnsInput)
+    resolvers.error?.let {
+        lines += "✗ $it"
+        return lines
+    }
+
+    for (endpoint in resolvers.endpoints) {
+        val plain = DnsDiagnostics.check(endpoint, "example.com")
+        lines += if (plain.answered) {
+            "✓ $endpoint answers normal DNS (${plain.latencyMillis} ms)."
+        } else {
+            "✗ $endpoint does not answer normal DNS. ${plain.message}"
+        }
+        if (plain.answered) {
+            val zoneCheck = DnsDiagnostics.check(endpoint, DnsDiagnostics.probeName(zone))
+            lines += if (zoneCheck.answered && zoneCheck.rcode == 0) {
+                "✓ Zone query through $endpoint got a DNS answer."
+            } else {
+                "✗ Zone query through $endpoint: ${zoneCheck.message}"
+            }
+        }
+    }
+    lines += "• The Noise handshake and SSH run inside the tunnel. Check the Logs after Connect."
+    return lines
 }
 
 private fun formatDuration(seconds: Long): String {
