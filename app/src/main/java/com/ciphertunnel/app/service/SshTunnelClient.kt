@@ -129,6 +129,10 @@ internal class SshTunnelClient(
             onLog(ConnectionLogLevel.SUCCESS, "SSH key exchange, host-key verification, and authentication succeeded.")
             return true
         } catch (e: Exception) {
+            // Diagnostic: show the first frames so the exact origin of the failure is visible in Logs.
+            e.stackTrace.take(6).forEach { frame ->
+                onLog(ConnectionLogLevel.WARNING, "trace: ${frame.className}.${frame.methodName}:${frame.lineNumber}")
+            }
             lastError = when {
                 e.message?.contains("reject HostKey", ignoreCase = true) == true ->
                     "SSH host key does not match the saved SHA256 fingerprint."
