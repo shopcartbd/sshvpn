@@ -39,7 +39,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import mobile.Mobile
 
 /** Android VpnService for a DNSTT TCP stream, pinned SSH session, and IPv4 TCP forwarding. */
 class CipherTunnelVpnService : VpnService() {
@@ -78,7 +77,6 @@ class CipherTunnelVpnService : VpnService() {
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var vpnOutput: FileOutputStream? = null
-    @Volatile private var dnsttClient: mobile.DnsttClient? = null
     @Volatile private var sshTunnelClient: SshTunnelClient? = null
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var activeConfig: ConnectionConfig? = null
@@ -151,99 +149,14 @@ class CipherTunnelVpnService : VpnService() {
                 }
                 return
             }
-            // Each resolver in the list is tried in order until one completes the DNSTT start.
-            val endpoints = DnsList.parse(config.dnsAddress).endpoints
-            if (endpoints.isEmpty()) throw IllegalArgumentException("DNS resolver address is invalid.")
-            resolver = endpoints.first()
-            log(
-                ConnectionLogLevel.INFO,
-                "DNS resolvers to try, in order: ${endpoints.joinToString(", ") { it.toString() }}"
-            )
-
-            log(ConnectionLogLevel.INFO, "Requesting Android VPN interface and protected IPv4/IPv6 routes.")
-            establishVpnInterface()
-            if (!shouldRun.get()) return
-            log(ConnectionLogLevel.SUCCESS, "Android VPN interface established.")
-
-            publish(TunnelPhase.CONNECTING, "Starting the encrypted DNSTT transport…")
-            log(ConnectionLogLevel.INFO, "Starting DNSTT for the configured delegated domain; the public key is not logged.")
-            var dnstt: mobile.DnsttClient? = null
-            for (endpoint in endpoints) {
-                if (!shouldRun.get()) return
-                log(ConnectionLogLevel.INFO, "Trying DNSTT through resolver ${endpoint}.")
-                val candidate = Mobile.newClient(
-                    endpoint.toString(),
-                    config.tunnelDomain.trim().trimEnd('.'),
-                    config.publicKey.trim(),
-                    "127.0.0.1:${SshTunnelClient.DNSTT_TCP_PORT}"
-                )
-                dnsttClient = candidate
-                try {
-                    candidate.start()
-                    if (candidate.isRunning == true) {
-                        dnstt = candidate
-                        resolver = endpoint
-                        log(ConnectionLogLevel.SUCCESS, "DNSTT started through resolver $endpoint.")
-                        break
-                    }
-                    log(ConnectionLogLevel.WARNING, "Resolver $endpoint did not start the tunnel.")
-                } catch (e: Exception) {
-                    log(ConnectionLogLevel.WARNING, "Resolver $endpoint failed: ${e.message ?: "unknown error"}")
-                }
-                runCatching { candidate.stop() }
-            }
-            val started = dnstt
-                ?: throw IOException("No DNS resolver started the DNSTT tunnel. Run the connection check to see which resolvers answer.")
-            dnsttClient = started
-            log(
-                ConnectionLogLevel.INFO,
-                "DNSTT client is running. Waiting for its remote stream; per-query DNS replies and RCODE are not exposed by this client library."
-            )
-            if (!shouldRun.get()) return
-
-            publish(TunnelPhase.CONNECTING, "Checking the SSH host-key pin and signing in…")
-            log(ConnectionLogLevel.INFO, "Opening SSH over the DNSTT stream; checking key exchange, host key, and authentication.")
-            val ssh = SshTunnelClient(this) { level, message -> log(level, message) }
-            sshTunnelClient = ssh
-            if (!ssh.connect(config)) {
-                val sshError = ssh.lastError ?: "SSH connection failed."
-                if (
-                    sshError.contains("authentication failed", ignoreCase = true) ||
-                    sshError.contains("host key does not match", ignoreCase = true)
-                ) {
-                    stopWithError(sshError)
-                    return
-                }
-                throw IOException(sshError)
-            }
-            if (!ssh.isConnected()) throw IOException("The SSH forwarding session is not active.")
-            if (!shouldRun.get()) return
-            log(ConnectionLogLevel.SUCCESS, "SSH session authenticated and host key verified.")
-
-            isRunning.set(true)
-            connectedAtMillis = System.currentTimeMillis()
-            txBytes.set(0)
-            rxBytes.set(0)
-            updateNotification("Secure route active")
-            publish(
-                TunnelPhase.CONNECTED,
-                "Connected · SSH host key verified. IPv4 TCP and DNS are routed; other UDP/QUIC and IPv6 are blocked."
-            )
-            log(ConnectionLogLevel.SUCCESS, "VPN connected. IPv4 TCP and DNS forwarding are active.")
-            vpnLoopThread = Thread({ runVpnLoop() }, "cipher-vpn-packet-loop").apply {
-                isDaemon = true
-                start()
-            }
-            healthThread = Thread({ monitorConnection() }, "cipher-vpn-health").apply {
-                isDaemon = true
-                start()
-            }
+            // This build ships only the V2Ray engine; the SlowDNS/SSH path was removed.
+            throw IllegalArgumentException("SlowDNS is not included in this build. Select the V2Ray engine on the Server screen.")
         } catch (e: Exception) {
             if (shouldRun.get()) {
                 val message = e.message?.take(240)?.ifBlank { null } ?: "Could not start the tunnel."
                 Log.e(TAG, "Connection setup failed: $message")
-                log(ConnectionLogLevel.ERROR, describeFailure("Connection setup failed", e, message))
-                if (e is IllegalArgumentException) stopWithError(message) else scheduleReconnect(message)
+                log(ConnectionLogLevel.ERROR, message)
+                stopWithError(message)
             }
         }
     }
@@ -595,10 +508,6 @@ class CipherTunnelVpnService : VpnService() {
                 scheduleReconnect("The SSH tunnel was interrupted.")
                 return
             }
-            if (shouldRun.get() && dnsttClient?.isRunning != true) {
-                scheduleReconnect("The DNSTT transport stopped.")
-                return
-            }
             if (shouldRun.get()) {
                 val elapsed = if (connectedAtMillis > 0) {
                     (System.currentTimeMillis() - connectedAtMillis) / 1000
@@ -817,8 +726,6 @@ class CipherTunnelVpnService : VpnService() {
         pendingConnections.clear()
         try { sshTunnelClient?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH stop: ${e.message}") }
         sshTunnelClient = null
-        try { dnsttClient?.stop() } catch (e: Exception) { Log.w(TAG, "DNSTT stop: ${e.message}") }
-        dnsttClient = null
         try { synExecutor.shutdownNow() } catch (_: Exception) {}
         try { dnsExecutor.shutdownNow() } catch (_: Exception) {}
         releaseWakeLock()
