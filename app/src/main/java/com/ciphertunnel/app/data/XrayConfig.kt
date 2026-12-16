@@ -51,9 +51,13 @@ object XrayConfig {
             ""
         }
 
+        // The TUN inbound receives the VPN interface fd (passed separately to the core).
+        // All traffic is routed to the single proxy outbound.
         val json = """{"log":{"loglevel":"warning"},""" +
+            """"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0","MTU":1500}}],""" +
             """"outbounds":[{"tag":"proxy","protocol":"$protocol","settings":$settings,""" +
-            """"streamSettings":{"network":"${link.transport}"$tls$ws}}]}"""
+            """"streamSettings":{"network":"${link.transport}"$tls$ws}}],""" +
+            """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["tun-in"],"outboundTag":"proxy"}]}}"""
         return Result(json, null)
     }
 

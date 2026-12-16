@@ -20,6 +20,8 @@ import com.ciphertunnel.app.R
 import com.ciphertunnel.app.data.ConnectionConfig
 import com.ciphertunnel.app.data.DnsEndpoint
 import com.ciphertunnel.app.data.DnsList
+import com.ciphertunnel.app.data.V2RayLink
+import com.ciphertunnel.app.data.XrayConfig
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileInputStream
@@ -135,6 +137,10 @@ class CipherTunnelVpnService : VpnService() {
                 log(ConnectionLogLevel.ERROR, "Profile validation failed: $it")
                 throw IllegalArgumentException(it)
             }
+            if (config.engine == ConnectionConfig.ENGINE_V2RAY) {
+                connectXray(config)
+                return
+            }
             // Each resolver in the list is tried in order until one completes the DNSTT start.
             val endpoints = DnsList.parse(config.dnsAddress).endpoints
             if (endpoints.isEmpty()) throw IllegalArgumentException("DNS resolver address is invalid.")
@@ -230,6 +236,33 @@ class CipherTunnelVpnService : VpnService() {
                 if (e is IllegalArgumentException) stopWithError(message) else scheduleReconnect(message)
             }
         }
+    }
+
+    /** V2Ray path: the Xray core owns the TUN fd; the DNSTT/SSH path is not used. */
+    private fun connectXray(config: ConnectionConfig) {
+        val link = V2RayLink.parse(config.v2rayLink)
+            ?: throw IllegalArgumentException("The V2Ray link could not be read.")
+        val json = XrayConfig.build(link).json
+            ?: throw IllegalArgumentException(XrayConfig.build(link).error ?: "Unsupported V2Ray link.")
+        log(ConnectionLogLevel.INFO, "Starting the Xray (V2Ray) engine. The link secret is not logged.")
+
+        establishVpnInterface()
+        if (!shouldRun.get()) return
+        val fd = vpnInterface?.fd ?: throw IOException("The VPN interface is not available.")
+
+        publish(TunnelPhase.CONNECTING, "Starting the Xray core…")
+        val engine = XrayEngine { message -> log(ConnectionLogLevel.INFO, "Xray: $message") }
+        xrayEngine = engine
+        engine.start(json, fd)
+        if (!shouldRun.get()) return
+
+        isRunning.set(true)
+        connectedAtMillis = System.currentTimeMillis()
+        txBytes.set(0)
+        rxBytes.set(0)
+        updateNotification("Secure route active")
+        publish(TunnelPhase.CONNECTED, "Connected · V2Ray (Xray) engine running.")
+        log(ConnectionLogLevel.SUCCESS, "V2Ray connected through ${link.protocol.name.lowercase()}.")
     }
 
     private fun establishVpnInterface() {
@@ -758,10 +791,15 @@ class CipherTunnelVpnService : VpnService() {
         stopSelf()
     }
 
+    @Volatile
+    private var xrayEngine: XrayEngine? = null
+
     private fun cleanupResources() {
         if (!cleanupStarted.compareAndSet(false, true)) return
         shouldRun.set(false)
         isRunning.set(false)
+        try { xrayEngine?.stop() } catch (e: Exception) { Log.w(TAG, "Xray stop: ${e.message}") }
+        xrayEngine = null
         try { vpnInterface?.close() } catch (_: Exception) {}
         vpnInterface = null
         tcpConnections.values.forEach { it.close() }

@@ -15,9 +15,18 @@ data class ConnectionConfig(
     val username: String,
     val password: String,
     val sshHostKeyFingerprint: String,
-    val speedMode: Int = 1
+    val speedMode: Int = 1,
+    val engine: Int = ENGINE_DNSTT,
+    val v2rayLink: String = ""
 ) {
     fun validationError(): String? {
+        if (engine == ENGINE_V2RAY) {
+            if (v2rayLink.isBlank()) return "Paste a vless:// or trojan:// link for the V2Ray engine."
+            val errors = mutableListOf<String>()
+            val link = V2RayLink.parse(v2rayLink.trim(), errors)
+                ?: return errors.joinToString(" ").ifBlank { "The V2Ray link could not be read." }
+            return XrayConfig.build(link).error
+        }
         val resolvers = DnsList.parse(dnsAddress)
         resolvers.error?.let { return it }
 
@@ -56,12 +65,15 @@ data class ConnectionConfig(
         putExtra(EXTRA_PASSWORD, password)
         putExtra(EXTRA_SSH_FINGERPRINT, normalizeFingerprint(sshHostKeyFingerprint))
         putExtra(EXTRA_SPEED_MODE, speedMode)
+        putExtra(EXTRA_ENGINE, engine)
+        putExtra(EXTRA_V2RAY_LINK, v2rayLink.trim())
     }
 
     override fun toString(): String =
         "ConnectionConfig(dnsAddress=$dnsAddress, tunnelDomain=$tunnelDomain, " +
             "publicKey=<redacted>, sshHost=$sshHost, sshPort=$sshPort, " +
-            "username=<redacted>, password=<redacted>, sshHostKeyFingerprint=<redacted>)"
+            "username=<redacted>, password=<redacted>, sshHostKeyFingerprint=<redacted>, " +
+            "engine=$engine, v2rayLink=<redacted>)"
 
     companion object {
         const val EXTRA_DNS_ADDRESS = "com.ciphertunnel.extra.DNS_ADDRESS"
@@ -73,6 +85,10 @@ data class ConnectionConfig(
         const val EXTRA_PASSWORD = "com.ciphertunnel.extra.PASSWORD"
         const val EXTRA_SSH_FINGERPRINT = "com.ciphertunnel.extra.SSH_FINGERPRINT"
         const val EXTRA_SPEED_MODE = "com.ciphertunnel.extra.SPEED_MODE"
+        const val EXTRA_ENGINE = "com.ciphertunnel.extra.ENGINE"
+        const val EXTRA_V2RAY_LINK = "com.ciphertunnel.extra.V2RAY_LINK"
+        const val ENGINE_DNSTT = 0
+        const val ENGINE_V2RAY = 1
 
         fun from(intent: Intent): ConnectionConfig? {
             val dnsAddress = intent.getStringExtra(EXTRA_DNS_ADDRESS) ?: return null
@@ -93,7 +109,9 @@ data class ConnectionConfig(
                 username = username,
                 password = password,
                 sshHostKeyFingerprint = fingerprint,
-                speedMode = intent.getIntExtra(EXTRA_SPEED_MODE, 1)
+                speedMode = intent.getIntExtra(EXTRA_SPEED_MODE, 1),
+                engine = intent.getIntExtra(EXTRA_ENGINE, ENGINE_DNSTT),
+                v2rayLink = intent.getStringExtra(EXTRA_V2RAY_LINK) ?: ""
             )
         }
 

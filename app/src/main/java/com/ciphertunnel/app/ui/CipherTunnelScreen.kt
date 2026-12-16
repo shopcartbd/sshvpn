@@ -79,6 +79,8 @@ import com.ciphertunnel.app.data.CredentialVault
 import com.ciphertunnel.app.data.DnsDiagnostics
 import com.ciphertunnel.app.data.DnsList
 import com.ciphertunnel.app.data.DnsProbe
+import com.ciphertunnel.app.data.V2RayLink
+import com.ciphertunnel.app.data.XrayConfig
 import com.ciphertunnel.app.data.ProfileBackup
 import com.ciphertunnel.app.service.ConnectionLogEntry
 import com.ciphertunnel.app.service.ConnectionLogLevel
@@ -143,6 +145,10 @@ fun CipherTunnelScreen(
     var probingDns by remember { mutableStateOf(false) }
     var probeMessage by rememberSaveable { mutableStateOf("Detect finds the fastest reachable resolver on this network.") }
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
+    var engine by rememberSaveable { mutableIntStateOf(prefs.getInt("engine", ConnectionConfig.ENGINE_DNSTT)) }
+    var v2rayLink by rememberSaveable {
+        mutableStateOf(CredentialVault.decrypt(prefs.getString("v2ray_link", null)))
+    }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     var diagnosing by remember { mutableStateOf(false) }
     var diagnosticLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -157,7 +163,9 @@ fun CipherTunnelScreen(
         username = username,
         password = password,
         sshHostKeyFingerprint = sshFingerprint,
-        speedMode = speedMode
+        speedMode = speedMode,
+        engine = engine,
+        v2rayLink = v2rayLink
     )
     val validationError = config.validationError()
     val isConnected = tunnelState.phase == TunnelPhase.CONNECTED
@@ -185,6 +193,8 @@ fun CipherTunnelScreen(
                 .putString("username", username)
                 .putString("password", CredentialVault.encrypt(password))
                 .putInt("speed_mode", speedMode)
+                .putInt("engine", engine)
+                .putString("v2ray_link", CredentialVault.encrypt(v2rayLink))
                 .commit()
             profileMessage = if (saved) {
                 "Saved securely on this device."
@@ -252,7 +262,7 @@ fun CipherTunnelScreen(
         }
     }
 
-    LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode) {
+    LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode, engine, v2rayLink) {
         delay(700)
         saveProfile()
     }
@@ -314,6 +324,10 @@ fun CipherTunnelScreen(
                 )
 
                 AppDestination.SERVER -> ServerScreen(
+                    engine = engine,
+                    onEngineChange = { engine = it },
+                    v2rayLink = v2rayLink,
+                    onV2rayLinkChange = { v2rayLink = it },
                     dnsAddress = dnsAddress,
                     onDnsChange = { dnsAddress = it },
                     tunnelDomain = tunnelDomain,
@@ -418,6 +432,8 @@ fun CipherTunnelScreen(
                         password = ""
                         profileName = "My SlowDNS"
                         speedMode = 1
+                        engine = ConnectionConfig.ENGINE_DNSTT
+                        v2rayLink = ""
                         profileMessage = "Configuration reset."
                     }
                 )
@@ -666,6 +682,10 @@ private fun TrafficCard(
 
 @Composable
 private fun ServerScreen(
+    engine: Int,
+    onEngineChange: (Int) -> Unit,
+    v2rayLink: String,
+    onV2rayLinkChange: (String) -> Unit,
     dnsAddress: String,
     onDnsChange: (String) -> Unit,
     tunnelDomain: String,
@@ -694,8 +714,42 @@ private fun ServerScreen(
         SectionLabel("Engine")
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            EngineTile(title = "SSH + DNSTT", detail = "Available", selected = true, enabled = true, modifier = Modifier.weight(1f))
-            EngineTile(title = "V2Ray", detail = "Coming soon", selected = false, enabled = false, modifier = Modifier.weight(1f))
+            EngineTile(
+                title = "SSH + DNSTT",
+                detail = "SlowDNS tunnel",
+                selected = engine == ConnectionConfig.ENGINE_DNSTT,
+                enabled = true,
+                onClick = { onEngineChange(ConnectionConfig.ENGINE_DNSTT) },
+                modifier = Modifier.weight(1f)
+            )
+            EngineTile(
+                title = "V2Ray",
+                detail = "VLESS / Trojan",
+                selected = engine == ConnectionConfig.ENGINE_V2RAY,
+                enabled = true,
+                onClick = { onEngineChange(ConnectionConfig.ENGINE_V2RAY) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    if (engine == ConnectionConfig.ENGINE_V2RAY) {
+        GlassCard {
+            SectionTitle("V2Ray link", "Paste a vless:// or trojan:// link (TCP or WebSocket, TLS)")
+            Spacer(Modifier.height(12.dp))
+            AppInput(v2rayLink, onV2rayLinkChange, "vless:// or trojan:// link", "vless://uuid@host:443?security=tls&type=ws&path=%2Fws")
+            val linkError = if (v2rayLink.isBlank()) {
+                null
+            } else {
+                val errors = mutableListOf<String>()
+                val link = V2RayLink.parse(v2rayLink.trim(), errors)
+                if (link == null) errors.joinToString(" ").ifBlank { "The link could not be read." }
+                else XrayConfig.build(link).error
+            }
+            linkError?.let { error ->
+                Spacer(Modifier.height(6.dp))
+                Text(error, color = CipherDanger, fontSize = 11.sp)
+            }
         }
     }
 
@@ -820,11 +874,13 @@ private fun EngineTile(
     detail: String,
     selected: Boolean,
     enabled: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
             .background(if (selected) CipherMint.copy(alpha = 0.12f) else CipherSurfaceRaised)
             .border(1.dp, if (selected) CipherMint.copy(alpha = 0.6f) else CipherBorder, RoundedCornerShape(14.dp))
             .padding(12.dp),
