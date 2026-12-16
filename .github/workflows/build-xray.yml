@@ -62,7 +62,11 @@ jobs:
           find dnstt -name '*.go' -exec sed -i 's#www.bamsoftware.com/git/dnstt.git/#github.com/2dust/AndroidLibXrayLite/dnstt/#g' {} +
           # gomobile's gobind pulls in the 2019 genproto monolith, which also ships googleapis/rpc
           # and clashes with the separate rpc module. Pin the monolith to a post-split version.
-          go get google.golang.org/genproto@v0.0.0-20250603155806-513f23925822
+          # gomobile's own tooling depends on golang.org/x/mobile, which pulls the 2019 genproto
+          # monolith that clashes with googleapis/rpc. Pin x/mobile to the version of the installed gomobile.
+          MOBILE_VER=$(go version -m "$(go env GOPATH)/bin/gomobile" | awk '$1=="mod" && $2=="golang.org/x/mobile" {print $3}')
+          echo "gomobile x/mobile version: $MOBILE_VER"
+          go get "golang.org/x/mobile@${MOBILE_VER}"
           go get github.com/flynn/noise@v1.0.0 github.com/xtaci/kcp-go/v5@v5.6.8 github.com/xtaci/smux@v1.5.24
           gomobile init
           go mod tidy
