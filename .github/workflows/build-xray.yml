@@ -53,9 +53,17 @@ jobs:
           mkdir -p assets data
           bash gen_assets.sh download
           cp -v data/*.dat assets/
+          # Put the DNSTT Go source into the same module so one gomobile bind produces
+          # one native library containing both the Xray (libv2ray) and DNSTT (mobile) packages.
+          cp -r "$GITHUB_WORKSPACE/third_party/dnstt-go" dnstt
+          go mod edit \
+            -require=www.bamsoftware.com/git/dnstt.git@v0.0.0 \
+            -replace=www.bamsoftware.com/git/dnstt.git=./dnstt
           gomobile init
           go mod tidy
-          gomobile bind -v -androidapi 24 -trimpath -ldflags='-s -w -buildid= -checklinkname=0' ./
+          gomobile bind -v -androidapi 24 -trimpath \
+            -ldflags='-s -w -buildid= -checklinkname=0' \
+            -o libv2ray.aar ./ www.bamsoftware.com/git/dnstt.git/mobile
 
       - name: Upload libv2ray.aar
         uses: actions/upload-artifact@v4
@@ -68,8 +76,7 @@ jobs:
         run: |
           mkdir -p app/libs
           cp -v xray-binding/libv2ray*.aar app/libs/libv2ray.aar
-          python3 scripts/strip_gomobile_runtime.py app/libs/libv2ray.aar app/libs/libv2ray.stripped.aar
-          mv app/libs/libv2ray.stripped.aar app/libs/libv2ray.aar
+          rm -f app/libs/dnstt.aar
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add app/libs/libv2ray.aar
