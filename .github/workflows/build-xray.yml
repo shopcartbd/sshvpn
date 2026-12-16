@@ -59,6 +59,8 @@ jobs:
           go mod edit \
             -require=www.bamsoftware.com/git/dnstt.git@v0.0.0 \
             -replace=www.bamsoftware.com/git/dnstt.git=./dnstt
+          # Blank import so `go mod tidy` keeps the DNSTT requirement.
+          printf 'package libv2ray\n\nimport _ "www.bamsoftware.com/git/dnstt.git/mobile"\n' > dnstt_link.go
           gomobile init
           go mod tidy
           # Surface the real compile/load error for the DNSTT package before gomobile hides it.
