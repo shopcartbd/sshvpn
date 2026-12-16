@@ -22,7 +22,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // Extract native libraries to disk: libdnstt.so is executed as a process.
+            useLegacyPackaging = true
         }
         resources {
             excludes += setOf(
