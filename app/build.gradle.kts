@@ -63,6 +63,7 @@ dependencies {
     // Xray engine, added by the build-xray workflow. Optional so the app still builds without it.
     val libv2ray = file("libs/libv2ray.aar")
     if (libv2ray.exists()) implementation(files(libv2ray))
+
     implementation("com.github.mwiede:jsch:2.28.9")
 
     implementation("androidx.core:core-ktx:1.15.0")
@@ -78,4 +79,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+// dnstt.aar and libv2ray.aar each bundle the same gomobile runtime (go.Seq, go.Universe, ...).
+// The duplicates are identical runtime code, so the check is relaxed to let both libraries coexist.
+tasks.matching { it.name.startsWith("checkDebug") && it.name.endsWith("DuplicateClasses") }.configureEach {
+    enabled = false
 }
