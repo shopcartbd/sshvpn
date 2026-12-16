@@ -60,7 +60,7 @@ jobs:
             cp -r "$GITHUB_WORKSPACE/third_party/dnstt-go/$d" "dnstt/$d"
           done
           find dnstt -name '*.go' -exec sed -i 's#www.bamsoftware.com/git/dnstt.git/#github.com/2dust/AndroidLibXrayLite/dnstt/#g' {} +
-          go get github.com/flynn/noise@v1.0.0 github.com/xtaci/kcp-go/v5@v5.6.8 github.com/xtaci/smux@v1.5.24 golang.org/x/crypto@v0.47.0
+          go get github.com/flynn/noise@v1.0.0 github.com/xtaci/kcp-go/v5@v5.6.8 github.com/xtaci/smux@v1.5.24
           gomobile init
           go mod tidy
           # Surface the real compile/load error for the DNSTT package before gomobile hides it.
