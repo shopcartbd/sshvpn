@@ -38,7 +38,7 @@ data class V2RayLink(
     /** The share-link form of this outbound. [parse] reads it back. */
     fun toUri(): String {
         val hostPort = if (address.contains(':')) "[$address]:$port" else "$address:$port"
-        val fragment = if (name.isBlank()) "" else "#" + enc(name)
+        val fragmentPart = if (name.isBlank()) "" else "#" + enc(name)
         return when (protocol) {
             Protocol.VMESS -> {
                 val fragFlag = if (fragment && security == "tls") "1" else "0"
@@ -51,17 +51,17 @@ data class V2RayLink(
             }
             Protocol.VLESS, Protocol.TROJAN -> {
                 val scheme = if (protocol == Protocol.VLESS) "vless" else "trojan"
-                "$scheme://${enc(secret)}@$hostPort?${query(security)}$fragment"
+                "$scheme://${enc(secret)}@$hostPort?${query(security)}$fragmentPart"
             }
             Protocol.SHADOWSOCKS -> {
                 val userInfo = Base64.getUrlEncoder().withoutPadding()
                     .encodeToString("$cipher:$secret".toByteArray(Charsets.UTF_8))
-                "ss://$userInfo@$hostPort$fragment"
+                "ss://$userInfo@$hostPort$fragmentPart"
             }
-            Protocol.SOCKS -> "socks://${userInfo()}@$hostPort?${query("none")}$fragment"
+            Protocol.SOCKS -> "socks://${userInfo()}@$hostPort?${query("none")}$fragmentPart"
             Protocol.HTTP -> {
                 val scheme = if (security == "tls") "https" else "http"
-                "$scheme://${userInfo()}@$hostPort?${query(security)}$fragment"
+                "$scheme://${userInfo()}@$hostPort?${query(security)}$fragmentPart"
             }
         }
     }
