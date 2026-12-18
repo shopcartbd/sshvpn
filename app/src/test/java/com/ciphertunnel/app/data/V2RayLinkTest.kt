@@ -43,7 +43,7 @@ class V2RayLinkTest {
     @Test
     fun rejectsUnknownScheme() {
         val errors = mutableListOf<String>()
-        assertNull(V2RayLink.parse("http://example.com", errors))
+        assertNull(V2RayLink.parse("ftp://example.com", errors))
         assertTrue(errors.single().contains("vless://"))
     }
 

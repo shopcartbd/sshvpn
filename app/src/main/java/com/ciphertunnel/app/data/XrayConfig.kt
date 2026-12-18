@@ -1,21 +1,25 @@
 package com.ciphertunnel.app.data
 
 /**
- * Builds an Xray JSON config for one outbound from a parsed VLESS or Trojan link.
- * Only TCP and WebSocket transports, with TLS or no security, are supported here.
+ * Builds an Xray JSON config for one outbound from a parsed [V2RayLink].
+ * Supports TCP and WebSocket transports, with TLS or no security.
  */
 object XrayConfig {
     data class Result(val json: String?, val error: String?)
 
     fun build(link: V2RayLink): Result {
         if (link.transport != "tcp" && link.transport != "ws") {
-            return Result(null, "Transport '${link.transport}' is not supported yet. Use tcp or ws.")
+            return Result(null, "Transport '${link.transport}' is not supported yet. Use TCP or WebSocket.")
         }
         if (link.security != "tls" && link.security != "none") {
-            return Result(null, "Security '${link.security}' is not supported yet. Use tls.")
+            return Result(null, "Security '${link.security}' is not supported yet. Use TLS or none.")
         }
         if (link.protocol == V2RayLink.Protocol.TROJAN && link.security != "tls") {
             return Result(null, "Trojan needs TLS.")
+        }
+        val secretOptional = link.protocol == V2RayLink.Protocol.SOCKS || link.protocol == V2RayLink.Protocol.HTTP
+        if (!secretOptional && link.secret.isBlank()) {
+            return Result(null, "Enter the UUID or password.")
         }
 
         val protocol: String
@@ -37,11 +41,26 @@ object XrayConfig {
                 settings = """{"servers":[{"address":${str(link.address)},"port":${link.port},""" +
                     """"password":${str(link.secret)}}]}"""
             }
+            V2RayLink.Protocol.SHADOWSOCKS -> {
+                protocol = "shadowsocks"
+                val method = link.cipher.ifBlank { "aes-256-gcm" }
+                settings = """{"servers":[{"address":${str(link.address)},"port":${link.port},""" +
+                    """"method":${str(method)},"password":${str(link.secret)}}]}"""
+            }
+            V2RayLink.Protocol.SOCKS -> {
+                protocol = "socks"
+                settings = """{"servers":[{"address":${str(link.address)},"port":${link.port}${users(link)}}]}"""
+            }
+            V2RayLink.Protocol.HTTP -> {
+                protocol = "http"
+                settings = """{"servers":[{"address":${str(link.address)},"port":${link.port}${users(link)}}]}"""
+            }
         }
 
         val serverName = link.sni.ifBlank { link.address }
         val tls = if (link.security == "tls") {
-            ""","security":"tls","tlsSettings":{"serverName":${str(serverName)}}"""
+            val insecure = if (link.allowInsecure) ""","allowInsecure":true""" else ""
+            ""","security":"tls","tlsSettings":{"serverName":${str(serverName)}$insecure}"""
         } else {
             ""
         }
@@ -65,6 +84,11 @@ object XrayConfig {
             """"streamSettings":{"network":"${link.transport}"$tls$ws}}],""" +
             """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["tun-in"],"outboundTag":"proxy"}]}}"""
         return Result(json, null)
+    }
+
+    private fun users(link: V2RayLink): String {
+        if (link.user.isBlank() && link.secret.isBlank()) return ""
+        return ""","users":[{"user":${str(link.user)},"pass":${str(link.secret)}}]"""
     }
 
     /** A JSON string literal with quotes, backslashes and control characters escaped. */

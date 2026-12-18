@@ -50,6 +50,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,7 +88,6 @@ import com.ciphertunnel.app.data.DnsList
 import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.data.ProfileBackup
 import com.ciphertunnel.app.data.V2RayLink
-import com.ciphertunnel.app.data.XrayConfig
 import com.ciphertunnel.app.service.ConnectionLogEntry
 import com.ciphertunnel.app.service.ConnectionLogLevel
 import com.ciphertunnel.app.service.ConnectionLogStore
@@ -124,6 +129,7 @@ fun CipherTunnelScreen(
     onDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val prefs = remember { context.getSharedPreferences("cipher_tunnel_profiles", Context.MODE_PRIVATE) }
     val connectionLogs by ConnectionLogStore.entries.collectAsState()
 
@@ -151,9 +157,11 @@ fun CipherTunnelScreen(
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
     // SlowDNS is locked in this build; V2Ray is the only selectable engine.
     var engine by rememberSaveable { mutableIntStateOf(ConnectionConfig.ENGINE_V2RAY) }
-    var v2rayLink by rememberSaveable {
-        mutableStateOf(CredentialVault.decrypt(prefs.getString("v2ray_link", null)))
-    }
+    var v2Form by remember { mutableStateOf(loadV2Form(prefs)) }
+    var v2Status by remember { mutableStateOf("") }
+    var v2StatusOk by remember { mutableStateOf(true) }
+    val v2Build = v2Form.toLink()
+    val v2rayLink = v2Build.link?.toUri().orEmpty()
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     var diagnosing by remember { mutableStateOf(false) }
     var diagnosticLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -172,7 +180,11 @@ fun CipherTunnelScreen(
         engine = engine,
         v2rayLink = v2rayLink
     )
-    val validationError = config.validationError()
+    val validationError = if (engine == ConnectionConfig.ENGINE_V2RAY) {
+        v2Build.error ?: config.validationError()
+    } else {
+        config.validationError()
+    }
     val isConnected = tunnelState.phase == TunnelPhase.CONNECTED
     val isConnecting = tunnelState.phase == TunnelPhase.CONNECTING
     val isError = tunnelState.phase == TunnelPhase.ERROR
@@ -199,7 +211,7 @@ fun CipherTunnelScreen(
                 .putString("password", CredentialVault.encrypt(password))
                 .putInt("speed_mode", speedMode)
                 .putInt("engine", engine)
-                .putString("v2ray_link", CredentialVault.encrypt(v2rayLink))
+                .putV2Form(v2Form)
                 .commit()
             profileMessage = if (saved) {
                 "Saved on this device."
@@ -267,7 +279,7 @@ fun CipherTunnelScreen(
         }
     }
 
-    LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode, engine, v2rayLink) {
+    LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode, engine, v2Form) {
         delay(700)
         saveProfile()
     }
@@ -326,8 +338,37 @@ fun CipherTunnelScreen(
                 AppDestination.SERVER -> ServerScreen(
                     engine = engine,
                     onEngineChange = { engine = it },
-                    v2rayLink = v2rayLink,
-                    onV2rayLinkChange = { v2rayLink = it },
+                    v2Form = v2Form,
+                    onV2FormChange = { v2Form = it },
+                    v2Error = v2Build.error,
+                    v2Status = v2Status,
+                    v2StatusOk = v2StatusOk,
+                    onV2Paste = {
+                        val errors = mutableListOf<String>()
+                        val pasted = clipboard.getText()?.text.orEmpty().trim()
+                        val link = V2RayLink.parse(pasted, errors)
+                        if (link == null) {
+                            v2Status = errors.joinToString(" ").ifBlank { "Clipboard has no valid link." }
+                            v2StatusOk = false
+                        } else {
+                            v2Form = link.toForm()
+                            v2Status = "Filled from the link. Check the fields, then save."
+                            v2StatusOk = true
+                        }
+                    },
+                    onV2Save = {
+                        val built = v2Form.toLink()
+                        if (built.error != null) {
+                            v2Status = built.error
+                            v2StatusOk = false
+                        } else if (saveProfile()) {
+                            v2Status = "Saved. Press Connect on Home."
+                            v2StatusOk = true
+                        } else {
+                            v2Status = profileMessage
+                            v2StatusOk = false
+                        }
+                    },
                     dnsAddress = dnsAddress,
                     onDnsChange = { dnsAddress = it },
                     tunnelDomain = tunnelDomain,
@@ -432,7 +473,7 @@ fun CipherTunnelScreen(
                         profileName = "My SlowDNS"
                         speedMode = 1
                         engine = ConnectionConfig.ENGINE_V2RAY
-                        v2rayLink = ""
+                        v2Form = V2Form()
                         profileMessage = "Reset done."
                     }
                 )
@@ -688,8 +729,13 @@ private fun TrafficTile(
 private fun ServerScreen(
     engine: Int,
     onEngineChange: (Int) -> Unit,
-    v2rayLink: String,
-    onV2rayLinkChange: (String) -> Unit,
+    v2Form: V2Form,
+    onV2FormChange: (V2Form) -> Unit,
+    v2Error: String?,
+    v2Status: String,
+    v2StatusOk: Boolean,
+    onV2Paste: () -> Unit,
+    onV2Save: () -> Unit,
     dnsAddress: String,
     onDnsChange: (String) -> Unit,
     tunnelDomain: String,
@@ -736,23 +782,15 @@ private fun ServerScreen(
     }
 
     if (engine == ConnectionConfig.ENGINE_V2RAY) {
-        SectionCard {
-            Text("V2Ray link", color = CipherText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            AppInput(v2rayLink, onV2rayLinkChange, "vless / trojan / vmess link")
-            val linkError = if (v2rayLink.isBlank()) {
-                null
-            } else {
-                val errors = mutableListOf<String>()
-                val link = V2RayLink.parse(v2rayLink.trim(), errors)
-                if (link == null) errors.joinToString(" ").ifBlank { "Link can't be read" }
-                else XrayConfig.build(link).error
-            }
-            linkError?.let { error ->
-                Spacer(Modifier.height(8.dp))
-                Text(error, color = CipherDanger, fontSize = 12.sp)
-            }
-        }
+        V2RayForm(
+            form = v2Form,
+            onChange = onV2FormChange,
+            error = v2Error,
+            status = v2Status,
+            statusOk = v2StatusOk,
+            onPaste = onV2Paste,
+            onSave = onV2Save
+        )
     }
 
     // SlowDNS-only settings. Hidden while V2Ray is selected.
@@ -868,7 +906,7 @@ private fun ServerScreen(
 
     }
 
-    Button(
+    if (engine == ConnectionConfig.ENGINE_DNSTT) Button(
         onClick = onSave,
         modifier = Modifier
             .fillMaxWidth()
@@ -1161,6 +1199,241 @@ private fun AppInput(
             unfocusedContainerColor = CipherSurface
         )
     )
+}
+
+@Composable
+private fun V2RayForm(
+    form: V2Form,
+    onChange: (V2Form) -> Unit,
+    error: String?,
+    status: String,
+    statusOk: Boolean,
+    onPaste: () -> Unit,
+    onSave: () -> Unit
+) {
+    var secretVisible by remember { mutableStateOf(false) }
+    val protocol = form.protocol
+    val isShadowsocks = protocol == V2RayLink.Protocol.SHADOWSOCKS
+    val isProxy = protocol == V2RayLink.Protocol.SOCKS || protocol == V2RayLink.Protocol.HTTP
+    val tlsLocked = protocol == V2RayLink.Protocol.TROJAN
+    val secretLabel = when (protocol) {
+        V2RayLink.Protocol.VLESS, V2RayLink.Protocol.VMESS -> "UUID"
+        else -> "Password"
+    }
+
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "V2Ray & Proxy",
+                color = CipherText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onPaste,
+                shape = ControlShape,
+                border = BorderStroke(1.dp, CipherBorder),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherText)
+            ) {
+                Text("Paste URI", fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DropdownField(
+                label = "Protocol",
+                selectedText = protocol.label,
+                options = V2RayLink.Protocol.entries.map { it to it.label },
+                onSelect = { picked ->
+                    onChange(form.copy(protocol = picked, tls = if (picked == V2RayLink.Protocol.TROJAN) true else form.tls))
+                },
+                modifier = Modifier.weight(1f)
+            )
+            if (!isShadowsocks) {
+                DropdownField(
+                    label = "Transport",
+                    selectedText = if (form.transport == "ws") "WebSocket" else "TCP",
+                    options = listOf("tcp" to "TCP", "ws" to "WebSocket"),
+                    onSelect = { onChange(form.copy(transport = it)) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AppInput(
+                form.host,
+                { onChange(form.copy(host = it)) },
+                "Server host (or host:port)",
+                KeyboardType.Uri,
+                Modifier.weight(1f)
+            )
+            AppInput(
+                form.port,
+                { onChange(form.copy(port = it)) },
+                "Port",
+                KeyboardType.Number,
+                Modifier.width(104.dp)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        AppInput(
+            form.secret,
+            { onChange(form.copy(secret = it)) },
+            secretLabel,
+            KeyboardType.Password,
+            visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { secretVisible = !secretVisible }) {
+                    Icon(
+                        if (secretVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = CipherMuted
+                    )
+                }
+            }
+        )
+        if (isProxy) {
+            Spacer(Modifier.height(10.dp))
+            AppInput(form.username, { onChange(form.copy(username = it)) }, "Username (optional)")
+        }
+        if (isShadowsocks) {
+            Spacer(Modifier.height(10.dp))
+            AppInput(form.method, { onChange(form.copy(method = it)) }, "Method", KeyboardType.Ascii)
+        }
+        if (!isShadowsocks) {
+            Spacer(Modifier.height(10.dp))
+            AppInput(form.sni, { onChange(form.copy(sni = it)) }, "SNI (optional)", KeyboardType.Ascii)
+        }
+        if (!isShadowsocks && form.transport == "ws") {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppInput(form.path, { onChange(form.copy(path = it)) }, "WS path", KeyboardType.Ascii, Modifier.weight(1f))
+                AppInput(
+                    form.hostHeader,
+                    { onChange(form.copy(hostHeader = it)) },
+                    "WS host header",
+                    KeyboardType.Ascii,
+                    Modifier.weight(1f)
+                )
+            }
+        }
+        if (!isShadowsocks) {
+            Spacer(Modifier.height(6.dp))
+            FormSwitch(
+                label = "TLS",
+                checked = form.tls || tlsLocked,
+                enabled = !tlsLocked,
+                onChange = { onChange(form.copy(tls = it)) }
+            )
+            if (form.tls || tlsLocked) {
+                FormSwitch(
+                    label = "Allow insecure TLS (skip certificate check)",
+                    checked = form.insecure,
+                    enabled = true,
+                    onChange = { onChange(form.copy(insecure = it)) }
+                )
+            }
+        }
+
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = CipherDanger, fontSize = 12.sp)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onSave,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = ControlShape,
+            colors = ButtonDefaults.buttonColors(containerColor = CipherText, contentColor = CipherSurface)
+        ) {
+            Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Save V2Ray profile", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
+        if (status.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                status,
+                color = if (statusOk) CipherSuccess else CipherDanger,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> DropdownField(
+    label: String,
+    selectedText: String,
+    options: List<Pair<T, String>>,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ControlShape)
+                .background(CipherSurface)
+                .border(1.dp, CipherBorder, ControlShape)
+                .clickable { expanded = true }
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, color = CipherMuted, fontSize = 11.sp)
+                Text(selectedText, color = CipherText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Icon(Icons.Filled.ArrowDropDown, null, tint = CipherMuted)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormSwitch(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            color = if (enabled) CipherText else CipherMuted,
+            fontSize = 14.sp,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = CipherSurface,
+                checkedTrackColor = CipherText,
+                uncheckedThumbColor = CipherSurface,
+                uncheckedTrackColor = CipherBorder,
+                uncheckedBorderColor = CipherBorder
+            )
+        )
+    }
 }
 
 /**
