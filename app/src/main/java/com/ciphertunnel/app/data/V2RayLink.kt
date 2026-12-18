@@ -16,19 +16,22 @@ data class V2RayLink(
     val transport: String,       // "tcp", "ws", "grpc"
     val path: String,
     val hostHeader: String,
-    val name: String
+    val name: String,
+    val alterId: Int = 0,        // VMess only
+    val cipher: String = "auto"  // VMess only
 ) {
-    enum class Protocol { VLESS, TROJAN }
+    enum class Protocol { VLESS, TROJAN, VMESS }
 
     companion object {
         /** Returns the parsed link, or null with a reason in [errorOut] when it is not usable. */
         fun parse(raw: String, errorOut: MutableList<String>? = null): V2RayLink? {
             val text = raw.trim()
+            if (text.startsWith("vmess://", ignoreCase = true)) return parseVmess(text, errorOut)
             val protocol = when {
                 text.startsWith("vless://", ignoreCase = true) -> Protocol.VLESS
                 text.startsWith("trojan://", ignoreCase = true) -> Protocol.TROJAN
                 else -> {
-                    errorOut?.add("Link must start with vless:// or trojan://")
+                    errorOut?.add("Link must start with vless://, trojan:// or vmess://")
                     return null
                 }
             }
@@ -87,6 +90,57 @@ data class V2RayLink(
                 path = params["path"] ?: "",
                 hostHeader = params["host"] ?: "",
                 name = name
+            )
+        }
+
+        /**
+         * VMess share links are "vmess://" + base64(JSON). The JSON is flat, so fields are read
+         * with a small reader instead of a JSON library (keeps unit tests free of Android stubs).
+         */
+        private fun parseVmess(text: String, errorOut: MutableList<String>?): V2RayLink? {
+            val encoded = text.substringAfter("://").substringBefore('#').trim()
+            val json = try {
+                val normalized = encoded.replace('-', '+').replace('_', '/')
+                val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+                String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+            } catch (e: IllegalArgumentException) {
+                errorOut?.add("VMess link is not valid base64.")
+                return null
+            }
+            fun field(key: String): String? {
+                Regex("\"$key\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json)?.let {
+                    return it.groupValues[1].replace("\\/", "/")
+                }
+                return Regex("\"$key\"\\s*:\\s*(-?\\d+)").find(json)?.groupValues?.get(1)
+            }
+            val address = field("add")?.trim().orEmpty()
+            val port = field("port")?.toIntOrNull() ?: -1
+            val id = field("id")?.trim().orEmpty()
+            if (address.isBlank() || id.isBlank()) {
+                errorOut?.add("VMess link is missing the server address or ID.")
+                return null
+            }
+            if (port !in 1..65535) {
+                errorOut?.add("VMess link port must be between 1 and 65535.")
+                return null
+            }
+            val tls = (field("tls") ?: "").lowercase()
+            val security = if (tls == "tls") "tls" else "none"
+            val net = (field("net") ?: "tcp").lowercase().ifBlank { "tcp" }
+            val host = field("host") ?: ""
+            return V2RayLink(
+                protocol = Protocol.VMESS,
+                secret = id,
+                address = address,
+                port = port,
+                security = security,
+                sni = field("sni")?.takeIf { it.isNotBlank() } ?: host,
+                transport = net,
+                path = field("path") ?: "",
+                hostHeader = host,
+                name = field("ps") ?: "",
+                alterId = field("aid")?.toIntOrNull() ?: 0,
+                cipher = field("scy")?.takeIf { it.isNotBlank() } ?: "auto"
             )
         }
 

@@ -26,6 +26,12 @@ object XrayConfig {
                 settings = """{"vnext":[{"address":${str(link.address)},"port":${link.port},""" +
                     """"users":[{"id":${str(link.secret)},"encryption":"none"}]}]}"""
             }
+            V2RayLink.Protocol.VMESS -> {
+                protocol = "vmess"
+                settings = """{"vnext":[{"address":${str(link.address)},"port":${link.port},""" +
+                    """"users":[{"id":${str(link.secret)},"alterId":${link.alterId},""" +
+                    """"security":${str(link.cipher)}}]}]}"""
+            }
             V2RayLink.Protocol.TROJAN -> {
                 protocol = "trojan"
                 settings = """{"servers":[{"address":${str(link.address)},"port":${link.port},""" +
