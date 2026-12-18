@@ -41,7 +41,7 @@ data class ProfileBackup(
             } catch (_: JSONException) {
                 throw IllegalArgumentException("Profile file is not valid JSON.")
             }
-            require(root.optString("format") == FORMAT) { "This file is not a Cipher Shield profile." }
+            require(root.optString("format") == FORMAT) { "This file is not a Cipher VPN profile." }
             require(root.optInt("version", -1) == VERSION) { "This profile version is not supported." }
 
             fun field(name: String): String {
