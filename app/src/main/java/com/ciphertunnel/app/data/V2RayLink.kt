@@ -23,7 +23,8 @@ data class V2RayLink(
     val alterId: Int = 0,        // VMess only
     val cipher: String = "auto", // VMess security; Shadowsocks method
     val user: String = "",       // SOCKS and HTTP username
-    val allowInsecure: Boolean = false
+    val allowInsecure: Boolean = false,
+    val fragment: Boolean = false // split the TLS ClientHello to get past DPI; needs TLS
 ) {
     enum class Protocol(val label: String) {
         VLESS("VLESS"),
@@ -44,7 +45,7 @@ data class V2RayLink(
                     """"port":"$port","id":${XrayConfig.str(secret)},"aid":"$alterId",""" +
                     """"scy":${XrayConfig.str(cipher)},"net":${XrayConfig.str(transport)},"type":"none",""" +
                     """"host":${XrayConfig.str(hostHeader)},"path":${XrayConfig.str(path)},""" +
-                    """"tls":"${if (security == "tls") "tls" else ""}","sni":${XrayConfig.str(sni)}}"""
+                    """"tls":"${if (security == "tls") "tls" else ""}","sni":${XrayConfig.str(sni)},"frag":"${if (fragment && security == "tls") "1" else "0"}"}"""
                 "vmess://" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
             }
             Protocol.VLESS, Protocol.TROJAN -> {
@@ -74,6 +75,7 @@ data class V2RayLink(
         if (transport == "ws" && path.isNotBlank()) parts += "path=${enc(path)}"
         if (hostHeader.isNotBlank()) parts += "host=${enc(hostHeader)}"
         if (allowInsecure && securityValue == "tls") parts += "allowInsecure=1"
+        if (fragment && securityValue == "tls") parts += "fragment=1"
         return parts.joinToString("&")
     }
 
@@ -128,7 +130,8 @@ data class V2RayLink(
                 path = params["path"] ?: "",
                 hostHeader = params["host"] ?: "",
                 name = name,
-                allowInsecure = isTrue(params["allowInsecure"])
+                allowInsecure = isTrue(params["allowInsecure"]),
+                fragment = isTrue(params["fragment"]) && security == "tls"
             )
         }
 
@@ -211,7 +214,8 @@ data class V2RayLink(
                 hostHeader = params["host"] ?: "",
                 name = name,
                 user = user,
-                allowInsecure = isTrue(params["allowInsecure"])
+                allowInsecure = isTrue(params["allowInsecure"]),
+                fragment = isTrue(params["fragment"]) && security == "tls"
             )
         }
 
@@ -258,7 +262,8 @@ data class V2RayLink(
                 hostHeader = host,
                 name = field("ps") ?: "",
                 alterId = field("aid")?.toIntOrNull() ?: 0,
-                cipher = field("scy")?.takeIf { it.isNotBlank() } ?: "auto"
+                cipher = field("scy")?.takeIf { it.isNotBlank() } ?: "auto",
+                fragment = field("frag") == "1" && security == "tls"
             )
         }
 

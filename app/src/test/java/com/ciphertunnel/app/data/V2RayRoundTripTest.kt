@@ -2,6 +2,7 @@ package com.ciphertunnel.app.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Every protocol: build a link, write it as a share URI, read it back, and expect the same Xray config. */
@@ -22,6 +23,14 @@ class V2RayRoundTripTest {
             V2RayLink(V2RayLink.Protocol.VLESS, "11111111-2222-3333-4444-555555555555", "example.com", 443,
                 "tls", "cdn.example.com", "ws", "/ws", "cdn.example.com", "node")
         )
+    }
+
+    @Test
+    fun vlessTlsWithFragment() {
+        val link = V2RayLink(V2RayLink.Protocol.VLESS, "uuid-3", "example.com", 443, "tls", "example.com", "ws", "/",
+            "", "", fragment = true)
+        assertRoundTrip(link)
+        assertTrue(XrayConfig.build(link).json!!.contains("\"dialerProxy\":\"fragment\""))
     }
 
     @Test

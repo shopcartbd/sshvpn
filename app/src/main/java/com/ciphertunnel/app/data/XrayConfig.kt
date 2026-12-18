@@ -78,10 +78,19 @@ object XrayConfig {
 
         // The TUN inbound receives the VPN interface fd (passed separately to the core).
         // All traffic is routed to the single proxy outbound.
+        // Fragment: a freedom outbound splits the TLS ClientHello; the proxy dials through it.
+        val useFragment = link.fragment && link.security == "tls"
+        val sockopt = if (useFragment) ""","sockopt":{"dialerProxy":"fragment"}""" else ""
+        val fragmentOutbound = if (useFragment) {
+            """,{"tag":"fragment","protocol":"freedom","settings":{"fragment":{"packets":"tlshello","length":"100-200","interval":"10-20"}}}"""
+        } else {
+            ""
+        }
+
         val json = """{"log":{"loglevel":"warning"},""" +
             """"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0","MTU":1500}}],""" +
             """"outbounds":[{"tag":"proxy","protocol":"$protocol","settings":$settings,""" +
-            """"streamSettings":{"network":"${link.transport}"$tls$ws}}],""" +
+            """"streamSettings":{"network":"${link.transport}"$tls$ws$sockopt}}$fragmentOutbound],""" +
             """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["tun-in"],"outboundTag":"proxy"}]}}"""
         return Result(json, null)
     }

@@ -18,7 +18,8 @@ data class V2Form(
     val path: String = "/",
     val hostHeader: String = "",
     val tls: Boolean = true,
-    val insecure: Boolean = false
+    val insecure: Boolean = false,
+    val fragment: Boolean = false
 )
 
 data class V2Build(val link: V2RayLink?, val error: String?)
@@ -59,7 +60,8 @@ fun V2Form.toLink(): V2Build {
             else -> "auto"
         },
         user = username.trim(),
-        allowInsecure = useTls && insecure
+        allowInsecure = useTls && insecure,
+        fragment = useTls && fragment
     )
     val error = XrayConfig.build(link).error
     return V2Build(if (error == null) link else null, error)
@@ -77,7 +79,8 @@ fun V2RayLink.toForm(): V2Form = V2Form(
     path = path.ifBlank { "/" },
     hostHeader = hostHeader,
     tls = security == "tls" || protocol == V2RayLink.Protocol.TROJAN,
-    insecure = allowInsecure
+    insecure = allowInsecure,
+    fragment = fragment
 )
 
 fun loadV2Form(prefs: SharedPreferences): V2Form {
@@ -105,7 +108,8 @@ fun loadV2Form(prefs: SharedPreferences): V2Form {
             path = prefs.getString("v2_path", "/") ?: "/",
             hostHeader = prefs.getString("v2_host_header", "") ?: "",
             tls = prefs.getBoolean("v2_tls", true),
-            insecure = prefs.getBoolean("v2_insecure", false)
+            insecure = prefs.getBoolean("v2_insecure", false),
+            fragment = prefs.getBoolean("v2_fragment", false)
         )
     } catch (_: Exception) {
         V2Form()
@@ -125,3 +129,4 @@ fun SharedPreferences.Editor.putV2Form(form: V2Form): SharedPreferences.Editor =
     .putString("v2_host_header", form.hostHeader)
     .putBoolean("v2_tls", form.tls)
     .putBoolean("v2_insecure", form.insecure)
+    .putBoolean("v2_fragment", form.fragment)

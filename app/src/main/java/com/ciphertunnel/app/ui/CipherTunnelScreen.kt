@@ -1341,6 +1341,12 @@ private fun V2RayForm(
                     enabled = true,
                     onChange = { onChange(form.copy(insecure = it)) }
                 )
+                FormSwitch(
+                    label = "Fragment TLS (DPI bypass)",
+                    checked = form.fragment,
+                    enabled = true,
+                    onChange = { onChange(form.copy(fragment = it)) }
+                )
             }
         }
 
