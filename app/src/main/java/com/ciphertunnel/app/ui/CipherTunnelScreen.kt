@@ -50,7 +50,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import com.ciphertunnel.app.data.LockedBackup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -166,6 +168,9 @@ fun CipherTunnelScreen(
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     var diagnosing by remember { mutableStateOf(false) }
     var diagnosticLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lockedDialog by remember { mutableStateOf<LockedDialog?>(null) }
+    var lockedDialogError by remember { mutableStateOf<String?>(null) }
+    var lockedImportText by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
     val config = ConnectionConfig(
@@ -237,7 +242,7 @@ fun CipherTunnelScreen(
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
                     it.write(content)
                 } ?: throw IllegalStateException("Could not open the selected file.")
-                profileMessage = "Exported. The password is not included."
+                profileMessage = "Exported."
             } catch (e: Exception) {
                 profileMessage = "Couldn't export: ${e.message ?: "file access failed"}"
             }
@@ -261,7 +266,14 @@ fun CipherTunnelScreen(
                     }
                     content.toByteArray()
                 } ?: throw IllegalStateException("Could not read the selected file.")
-                val backup = ProfileBackup.fromFileContent(String(bytes, Charsets.UTF_8))
+                val text = String(bytes, Charsets.UTF_8)
+                if (LockedBackup.isLocked(text)) {
+                    lockedImportText = text
+                    lockedDialogError = null
+                    lockedDialog = LockedDialog.IMPORT
+                    return@rememberLauncherForActivityResult
+                }
+                val backup = ProfileBackup.fromFileContent(text)
                 profileName = backup.profileName
                 dnsAddress = backup.dnsAddress
                 tunnelDomain = backup.tunnelDomain
@@ -446,7 +458,11 @@ fun CipherTunnelScreen(
                     onProfileNameChange = { profileName = it },
                     onSave = { saveProfile() },
                     phaseLabel = tunnelState.phase.name.lowercase().replaceFirstChar { it.uppercase() },
-                    onImport = { importProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    onImport = { importProfileLauncher.launch(arrayOf("*/*")) },
+                    onExportLocked = {
+                        lockedDialogError = null
+                        lockedDialog = LockedDialog.EXPORT
+                    },
                     onExport = {
                         val backup = ProfileBackup(
                             profileName = profileName,
@@ -481,6 +497,66 @@ fun CipherTunnelScreen(
                     }
                 )
             }
+        }
+
+        lockedDialog?.let { mode ->
+            LockedPasswordDialog(
+                mode = mode,
+                error = lockedDialogError,
+                onDismiss = {
+                    lockedDialog = null
+                    lockedImportText = null
+                },
+                onConfirm = { lockPassword ->
+                    if (mode == LockedDialog.EXPORT) {
+                        try {
+                            val backup = ProfileBackup(
+                                profileName = profileName,
+                                dnsAddress = dnsAddress,
+                                tunnelDomain = tunnelDomain,
+                                publicKey = publicKey,
+                                sshHost = sshHost,
+                                sshPort = sshPort,
+                                sshFingerprint = sshFingerprint,
+                                username = username,
+                                speedMode = speedMode
+                            )
+                            val plain = buildLockedPayload(backup, password, v2Form)
+                            pendingProfileExport = LockedBackup.encrypt(plain, lockPassword)
+                            lockedDialog = null
+                            val safeName = profileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "profile" }
+                            exportProfileLauncher.launch("$safeName.cshield")
+                        } catch (e: Exception) {
+                            lockedDialogError = e.message ?: "Couldn't lock the profile."
+                        }
+                    } else {
+                        val content = lockedImportText
+                        if (content != null) {
+                            try {
+                                val payload = parseLockedPayload(LockedBackup.decrypt(content, lockPassword))
+                                val p = payload.profile
+                                profileName = p.profileName
+                                dnsAddress = p.dnsAddress
+                                tunnelDomain = p.tunnelDomain
+                                publicKey = p.publicKey
+                                sshHost = p.sshHost
+                                sshPort = p.sshPort
+                                sshFingerprint = p.sshFingerprint
+                                username = p.username
+                                speedMode = p.speedMode
+                                password = payload.sshPassword
+                                payload.v2?.let { v2Form = it }
+                                saveProfile()
+                                lockedDialog = null
+                                lockedImportText = null
+                                profileMessage = "Unlocked and imported."
+                            } catch (e: Exception) {
+                                lockedDialogError = "Wrong password, or the file is damaged."
+                            }
+                        }
+                    }
+                }
+            )
         }
 
         BottomBar(
@@ -988,6 +1064,7 @@ private fun SettingsScreen(
     phaseLabel: String,
     onImport: () -> Unit,
     onExport: () -> Unit,
+    onExportLocked: () -> Unit,
     onReset: () -> Unit
 ) {
     SectionCard {
@@ -1032,6 +1109,18 @@ private fun SettingsScreen(
                 Spacer(Modifier.width(6.dp))
                 Text("Export")
             }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onExportLocked,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = ControlShape,
+            border = BorderStroke(1.dp, CipherBorder),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CipherText)
+        ) {
+            Icon(Icons.Filled.Key, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Export locked (password)")
         }
     }
 
@@ -1093,6 +1182,88 @@ private fun BottomBar(selected: AppDestination, onSelected: (AppDestination) -> 
             }
         }
     }
+}
+
+@Composable
+private fun LockedPasswordDialog(
+    mode: LockedDialog,
+    error: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val isExport = mode == LockedDialog.EXPORT
+    val shownError = localError ?: error
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CipherSurface,
+        title = {
+            Text(
+                if (isExport) "Set a password" else "Enter password",
+                color = CipherText,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column {
+                AppInput(
+                    password,
+                    { password = it },
+                    "Password",
+                    KeyboardType.Password,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = CipherMuted
+                            )
+                        }
+                    }
+                )
+                if (isExport) {
+                    Spacer(Modifier.height(10.dp))
+                    AppInput(
+                        confirm,
+                        { confirm = it },
+                        "Confirm password",
+                        KeyboardType.Password,
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation()
+                    )
+                }
+                shownError?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = CipherDanger, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    password.length < LockedBackup.MIN_PASSWORD_LENGTH ->
+                        localError = "Use at least ${LockedBackup.MIN_PASSWORD_LENGTH} characters."
+                    isExport && confirm != password ->
+                        localError = "The two passwords don't match."
+                    else -> {
+                        localError = null
+                        onConfirm(password)
+                    }
+                }
+            }) {
+                Text(if (isExport) "Lock and export" else "Unlock", color = CipherText, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = CipherMuted)
+            }
+        }
+    )
 }
 
 @Composable
