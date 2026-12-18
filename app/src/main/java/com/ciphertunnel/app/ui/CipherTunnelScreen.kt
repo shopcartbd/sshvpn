@@ -273,7 +273,7 @@ fun CipherTunnelScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF0B1A2E), CipherBackground)))
+            .background(Brush.verticalGradient(listOf(Color(0xFF0A1424), CipherBackground)))
     ) {
         Column(
             modifier = Modifier
@@ -1098,10 +1098,10 @@ private fun GlassCard(modifier: Modifier = Modifier, content: @Composable Column
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(CipherSurface)
-            .border(1.dp, CipherBorder, RoundedCornerShape(22.dp))
-            .padding(18.dp),
+            .border(1.dp, CipherBorder, RoundedCornerShape(24.dp))
+            .padding(20.dp),
         content = content
     )
 }
