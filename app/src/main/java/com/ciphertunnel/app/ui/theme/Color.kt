@@ -1,3 +1,7 @@
+package com.ciphertunnel.app.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
 val CipherBackground = Color(0xFF05080F)
 val CipherSurface = Color(0xFF0E1624)
 val CipherSurfaceRaised = Color(0xFF142034)
