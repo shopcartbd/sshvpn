@@ -145,7 +145,8 @@ fun CipherTunnelScreen(
     var probingDns by remember { mutableStateOf(false) }
     var probeMessage by rememberSaveable { mutableStateOf("Detect finds the fastest reachable resolver on this network.") }
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
-    var engine by rememberSaveable { mutableIntStateOf(prefs.getInt("engine", ConnectionConfig.ENGINE_DNSTT)) }
+    // SlowDNS is locked in this build; V2Ray is the only selectable engine.
+    var engine by rememberSaveable { mutableIntStateOf(ConnectionConfig.ENGINE_V2RAY) }
     var v2rayLink by rememberSaveable {
         mutableStateOf(CredentialVault.decrypt(prefs.getString("v2ray_link", null)))
     }
@@ -715,11 +716,11 @@ private fun ServerScreen(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             EngineTile(
-                title = "SSH + DNSTT",
-                detail = "SlowDNS tunnel",
-                selected = engine == ConnectionConfig.ENGINE_DNSTT,
-                enabled = true,
-                onClick = { onEngineChange(ConnectionConfig.ENGINE_DNSTT) },
+                title = "SlowDNS",
+                detail = "Locked for now",
+                selected = false,
+                enabled = false,
+                onClick = {},
                 modifier = Modifier.weight(1f)
             )
             EngineTile(
