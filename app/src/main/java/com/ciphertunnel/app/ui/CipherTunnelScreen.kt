@@ -755,6 +755,8 @@ private fun ServerScreen(
         }
     }
 
+    // SlowDNS-only settings. Hidden while V2Ray is selected.
+    if (engine == ConnectionConfig.ENGINE_DNSTT) {
     SectionCard {
         Text("DNS resolvers", color = CipherText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
@@ -862,6 +864,8 @@ private fun ServerScreen(
                 )
             }
         }
+    }
+
     }
 
     Button(
