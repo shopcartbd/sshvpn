@@ -547,7 +547,7 @@ private fun HomeScreen(
         )
     }
 
-    GlassCard {
+    if (engine == ConnectionConfig.ENGINE_DNSTT) GlassCard {
         SectionLabel("Speed mode")
         Spacer(Modifier.height(10.dp))
         val modes = listOf("Slow" to "1 flow", "Medium" to "4 flows", "Turbo" to "8 flows")
@@ -736,9 +736,9 @@ private fun ServerScreen(
 
     if (engine == ConnectionConfig.ENGINE_V2RAY) {
         GlassCard {
-            SectionTitle("V2Ray link", "Paste a vless:// or trojan:// link (TCP or WebSocket, TLS)")
+            SectionTitle("V2Ray link", "Paste a vless://, trojan:// or vmess:// link (TCP or WebSocket, TLS or none)")
             Spacer(Modifier.height(12.dp))
-            AppInput(v2rayLink, onV2rayLinkChange, "vless:// or trojan:// link", "vless://uuid@host:443?security=tls&type=ws&path=%2Fws")
+            AppInput(v2rayLink, onV2rayLinkChange, "vless://, trojan:// or vmess:// link", "vless://uuid@host:443?security=tls&type=ws&path=%2Fws")
             val linkError = if (v2rayLink.isBlank()) {
                 null
             } else {
