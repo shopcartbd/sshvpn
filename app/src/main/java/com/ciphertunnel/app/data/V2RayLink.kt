@@ -41,11 +41,12 @@ data class V2RayLink(
         val fragment = if (name.isBlank()) "" else "#" + enc(name)
         return when (protocol) {
             Protocol.VMESS -> {
+                val fragFlag = if (fragment && security == "tls") "1" else "0"
                 val json = """{"v":"2","ps":${XrayConfig.str(name)},"add":${XrayConfig.str(address)},""" +
                     """"port":"$port","id":${XrayConfig.str(secret)},"aid":"$alterId",""" +
                     """"scy":${XrayConfig.str(cipher)},"net":${XrayConfig.str(transport)},"type":"none",""" +
                     """"host":${XrayConfig.str(hostHeader)},"path":${XrayConfig.str(path)},""" +
-                    """"tls":"${if (security == "tls") "tls" else ""}","sni":${XrayConfig.str(sni)},"frag":"${if (fragment && security == "tls") "1" else "0"}"}"""
+                    """"tls":"${if (security == "tls") "tls" else ""}","sni":${XrayConfig.str(sni)},"frag":"$fragFlag"}"""
                 "vmess://" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
             }
             Protocol.VLESS, Protocol.TROJAN -> {
