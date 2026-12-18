@@ -1,13 +1,10 @@
 name: Android debug build
 
-permissions:
-  contents: write
-
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
