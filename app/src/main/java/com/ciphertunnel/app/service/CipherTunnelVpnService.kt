@@ -282,7 +282,7 @@ class CipherTunnelVpnService : VpnService() {
     private fun establishVpnInterface() {
         acquireWakeLock()
         val builder = Builder()
-            .setSession("Cipher Tunnel")
+            .setSession("Cipher Shield")
             .setMtu(TUNNEL_MTU)
             .addAddress(VPN_CLIENT_IPV4, 32)
             .addAddress(VPN_CLIENT_IPV6, 128)
@@ -648,7 +648,7 @@ class CipherTunnelVpnService : VpnService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Cipher Tunnel connection",
+            "Cipher Shield connection",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Shows the state of the active VPN tunnel"
@@ -690,7 +690,7 @@ class CipherTunnelVpnService : VpnService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Cipher Tunnel")
+            .setContentTitle("Cipher Shield")
             .setContentText(message)
             .setContentIntent(openIntent)
             .setOngoing(true)

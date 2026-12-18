@@ -302,7 +302,7 @@ fun CipherTunnelScreen(
         ) {
             AppHeader(
                 title = when (destination) {
-                    AppDestination.HOME -> "Cipher Tunnel"
+                    AppDestination.HOME -> "Cipher Shield"
                     AppDestination.SERVER -> "Server"
                     AppDestination.LOGS -> "Logs"
                     AppDestination.SETTINGS -> "Settings"
