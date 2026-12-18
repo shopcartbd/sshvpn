@@ -67,7 +67,7 @@ fun V2Form.toLink(): V2Build {
 
 fun V2RayLink.toForm(): V2Form = V2Form(
     protocol = protocol,
-    transport = if (transport == "ws") "ws" else "tcp",
+    transport = transport,
     host = address,
     port = port.toString(),
     secret = secret,

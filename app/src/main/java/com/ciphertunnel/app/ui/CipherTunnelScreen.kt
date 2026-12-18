@@ -88,6 +88,7 @@ import com.ciphertunnel.app.data.DnsList
 import com.ciphertunnel.app.data.DnsProbe
 import com.ciphertunnel.app.data.ProfileBackup
 import com.ciphertunnel.app.data.V2RayLink
+import com.ciphertunnel.app.data.XrayConfig
 import com.ciphertunnel.app.service.ConnectionLogEntry
 import com.ciphertunnel.app.service.ConnectionLogLevel
 import com.ciphertunnel.app.service.ConnectionLogStore
@@ -352,8 +353,10 @@ fun CipherTunnelScreen(
                             v2StatusOk = false
                         } else {
                             v2Form = link.toForm()
-                            v2Status = "Filled from the link. Check the fields, then save."
-                            v2StatusOk = true
+                            // Show what this app cannot run (for example grpc or reality) instead of hiding it.
+                            val unsupported = XrayConfig.build(link).error
+                            v2Status = unsupported ?: "Filled from the link. Check the fields, then save."
+                            v2StatusOk = unsupported == null
                         }
                     },
                     onV2Save = {
@@ -1253,7 +1256,11 @@ private fun V2RayForm(
             if (!isShadowsocks) {
                 DropdownField(
                     label = "Transport",
-                    selectedText = if (form.transport == "ws") "WebSocket" else "TCP",
+                    selectedText = when (form.transport) {
+                        "ws" -> "WebSocket"
+                        "tcp" -> "TCP"
+                        else -> form.transport
+                    },
                     options = listOf("tcp" to "TCP", "ws" to "WebSocket"),
                     onSelect = { onChange(form.copy(transport = it)) },
                     modifier = Modifier.weight(1f)
