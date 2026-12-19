@@ -1,12 +1,12 @@
 package com.ciphertunnel.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 
-private val CipherColorScheme = lightColorScheme(
+private val CipherColorScheme = darkColorScheme(
     primary = CipherMint,
-    onPrimary = CipherSurface,
+    onPrimary = CipherBackground,
     secondary = CipherViolet,
     onSecondary = CipherText,
     background = CipherBackground,

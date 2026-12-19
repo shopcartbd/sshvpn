@@ -72,7 +72,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.ciphertunnel.app.R
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -575,6 +579,14 @@ private fun AppHeader(title: String, phase: TunnelPhase) {
             .padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Image(
+            painter = painterResource(R.mipmap.ic_launcher),
+            contentDescription = null,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+        )
+        Spacer(Modifier.width(10.dp))
         Text(
             title,
             color = CipherText,
@@ -727,7 +739,7 @@ private fun ConnectButton(
     onClick: () -> Unit
 ) {
     val animated by animateColorAsState(
-        if (isConnected) CipherText else if (isConnecting) CipherViolet else CipherMint,
+        if (isConnected) CipherSuccess else if (isConnecting) CipherViolet else CipherMint,
         label = "connectColor"
     )
     val label = when {
@@ -747,7 +759,7 @@ private fun ConnectButton(
             modifier = Modifier
                 .size(188.dp)
                 .clip(CircleShape)
-                .background(if (enabled) animated else CipherBorder)
+                .background(Brush.radialGradient(listOf(animated, animated.copy(alpha = 0.55f))))
                 .clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
@@ -991,7 +1003,7 @@ private fun ServerScreen(
             .fillMaxWidth()
             .height(54.dp),
         shape = ControlShape,
-        colors = ButtonDefaults.buttonColors(containerColor = CipherText, contentColor = CipherSurface)
+        colors = ButtonDefaults.buttonColors(containerColor = CipherMint, contentColor = CipherBackground)
     ) {
         Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
@@ -1533,7 +1545,7 @@ private fun V2RayForm(
                 .fillMaxWidth()
                 .height(54.dp),
             shape = ControlShape,
-            colors = ButtonDefaults.buttonColors(containerColor = CipherText, contentColor = CipherSurface)
+            colors = ButtonDefaults.buttonColors(containerColor = CipherMint, contentColor = CipherBackground)
         ) {
             Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
