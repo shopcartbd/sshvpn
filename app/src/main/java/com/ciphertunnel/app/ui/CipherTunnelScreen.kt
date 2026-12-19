@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,7 +122,7 @@ import java.util.Locale
 
 private enum class AppDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Shield),
-    SERVER("Server", Icons.Filled.Dns),
+    SERVER("Configs", Icons.Filled.Dns),
     LOGS("Logs", Icons.Filled.Terminal),
     SETTINGS("Settings", Icons.Filled.Settings)
 }
@@ -319,7 +320,7 @@ fun CipherTunnelScreen(
             AppHeader(
                 title = when (destination) {
                     AppDestination.HOME -> "Cipher VPN"
-                    AppDestination.SERVER -> "Server"
+                    AppDestination.SERVER -> "Configs"
                     AppDestination.LOGS -> "Logs"
                     AppDestination.SETTINGS -> "Settings"
                 },
@@ -1426,16 +1427,14 @@ private fun V2RayForm(
             }
         }
         Spacer(Modifier.height(14.dp))
+        ProtocolTabs(
+            selected = protocol,
+            onSelect = { picked ->
+                onChange(form.copy(protocol = picked, tls = if (picked == V2RayLink.Protocol.TROJAN) true else form.tls))
+            }
+        )
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            DropdownField(
-                label = "Protocol",
-                selectedText = protocol.label,
-                options = V2RayLink.Protocol.entries.map { it to it.label },
-                onSelect = { picked ->
-                    onChange(form.copy(protocol = picked, tls = if (picked == V2RayLink.Protocol.TROJAN) true else form.tls))
-                },
-                modifier = Modifier.weight(1f)
-            )
             if (!isShadowsocks) {
                 DropdownField(
                     label = "Transport",
@@ -1559,6 +1558,36 @@ private fun V2RayForm(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
+        }
+    }
+}
+
+@Composable
+private fun ProtocolTabs(selected: V2RayLink.Protocol, onSelect: (V2RayLink.Protocol) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        V2RayLink.Protocol.entries.forEach { protocol ->
+            val active = protocol == selected
+            Box(
+                modifier = Modifier
+                    .clip(ControlShape)
+                    .background(if (active) CipherMint.copy(alpha = 0.15f) else CipherSurfaceRaised)
+                    .border(1.dp, if (active) CipherMint else CipherBorder, ControlShape)
+                    .clickable { onSelect(protocol) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    protocol.label,
+                    color = if (active) CipherMint else CipherMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
