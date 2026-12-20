@@ -36,6 +36,12 @@ android {
         }
     }
 
+    androidResources {
+        // The Xray routing config uses no geoip/geosite rules, so these ~28 MB data files are never read.
+        // If geo rules are added later, remove this line.
+        ignoreAssetsPatterns += listOf("geo*.dat")
+    }
+
     packaging {
         jniLibs {
             // Extract native libraries to disk: libdnstt.so is executed as a process.
@@ -53,6 +59,14 @@ android {
 
     buildTypes {
         debug {
+            // Shrinking keeps the APK small (unused icons and library code are removed).
+            // Keep rules for reflection-based engines live in proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             if (testerKeystorePath != null) {
                 signingConfig = signingConfigs.getByName("tester")
             }
