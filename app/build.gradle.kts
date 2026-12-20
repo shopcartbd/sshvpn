@@ -39,7 +39,7 @@ android {
     androidResources {
         // The Xray routing config uses no geoip/geosite rules, so these ~28 MB data files are never read.
         // If geo rules are added later, remove this line.
-        ignoreAssetsPatterns += listOf("geo*.dat")
+        ignoreAssetsPatterns += listOf("!geo*.dat")
     }
 
     packaging {
