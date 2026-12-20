@@ -4,15 +4,31 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI sets these from the repository secrets. Without them, the default debug key is used locally.
+// A fixed key lets each new tester build install over the previous one.
+val testerKeystorePath: String? = System.getenv("TESTER_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.ciphertunnel.app"
     compileSdk = 35
+
+    signingConfigs {
+        if (testerKeystorePath != null) {
+            create("tester") {
+                storeFile = file(testerKeystorePath)
+                storePassword = System.getenv("TESTER_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("TESTER_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "cipher-tester"
+                keyPassword = System.getenv("TESTER_KEYSTORE_PASSWORD")
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.ciphertunnel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
+        // Each CI run gets a higher number, so an installed tester build can always be upgraded.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 5
         versionName = "1.3.0"
 
         ndk {
@@ -36,6 +52,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (testerKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("tester")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

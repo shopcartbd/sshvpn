@@ -46,7 +46,22 @@ jobs:
           yes | "$sdkmanager_path" --licenses
           "$sdkmanager_path" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Prepare the tester signing key
+        # Same key on every run, so testers can install each build over the last one.
+        # If the secret is not set, the default debug key is used and the install needs an uninstall first.
+        env:
+          KEYSTORE_B64: ${{ secrets.TESTER_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "TESTER_KEYSTORE_B64 is not set; building with the default debug key." >&2
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tester.jks"
+          echo "TESTER_KEYSTORE_PATH=$RUNNER_TEMP/tester.jks" >> "$GITHUB_ENV"
+
       - name: Build and test
+        env:
+          TESTER_KEYSTORE_PASSWORD: ${{ secrets.TESTER_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
