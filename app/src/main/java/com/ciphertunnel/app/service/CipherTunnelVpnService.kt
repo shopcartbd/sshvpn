@@ -47,6 +47,7 @@ class CipherTunnelVpnService : VpnService() {
         private const val TAG = "CipherTunnelVpn"
         private const val CHANNEL_ID = "cipher_tunnel_vpn_v1"
         private const val NOTIFICATION_ID = 4201
+        private val ACCENT_COLOR: Int = 0xFF00E5F5.toInt()
         const val ACTION_START = "com.ciphertunnel.app.action.START"
         const val ACTION_STOP = "com.ciphertunnel.app.action.STOP"
 
@@ -131,7 +132,13 @@ class CipherTunnelVpnService : VpnService() {
         }
     }
 
+    // Notification state. Written by publish(), read when the notification is built.
+    @Volatile private var lastPhase: TunnelPhase = TunnelPhase.CONNECTING
+    @Volatile private var connectedSinceMs: Long = 0L
+    @Volatile private var engineLabel: String = ""
+
     private fun connect(config: ConnectionConfig) {
+        engineLabel = if (config.engine == ConnectionConfig.ENGINE_V2RAY) "V2Ray" else "SlowDNS"
         try {
             config.validationError()?.let {
                 log(ConnectionLogLevel.ERROR, "Profile validation failed: $it")
@@ -648,10 +655,10 @@ class CipherTunnelVpnService : VpnService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Cipher VPN connection",
+            "VPN status",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Shows the state of the active VPN tunnel"
+            description = "Connection state, time connected, and a Disconnect button"
             setShowBadge(false)
             enableVibration(false)
             setSound(null, null)
@@ -662,6 +669,7 @@ class CipherTunnelVpnService : VpnService() {
 
     private fun enterForeground(message: String) {
         val notification = createNotification(message)
+        connectedSinceMs = 0L
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -688,20 +696,41 @@ class CipherTunnelVpnService : VpnService() {
             Intent(this, CipherTunnelVpnService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val title = when (lastPhase) {
+            TunnelPhase.CONNECTED -> "Connected"
+            TunnelPhase.CONNECTING -> "Connecting…"
+            TunnelPhase.ERROR -> "Connection failed"
+            TunnelPhase.DISCONNECTED -> "Disconnected"
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Cipher VPN")
+            .setColor(ACCENT_COLOR)
+            .setContentTitle("Cipher VPN · $title")
             .setContentText(message)
+            .setSubText(engineLabel.ifBlank { null })
             .setContentIntent(openIntent)
-            .setOngoing(true)
+            .setOngoing(lastPhase == TunnelPhase.CONNECTED || lastPhase == TunnelPhase.CONNECTING)
             .setOnlyAlertOnce(true)
+            .setShowWhen(connectedSinceMs > 0L)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
-            .build()
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, "Disconnect", stopIntent)
+        if (connectedSinceMs > 0L) {
+            // Android shows a live "connected for" timer without the service re-posting every second.
+            builder.setWhen(connectedSinceMs).setUsesChronometer(true)
+        }
+        return builder.build()
     }
 
     private fun publish(phase: TunnelPhase, message: String) {
+        lastPhase = phase
+        if (phase == TunnelPhase.CONNECTED && connectedSinceMs == 0L) {
+            connectedSinceMs = System.currentTimeMillis()
+        } else if (phase == TunnelPhase.DISCONNECTED || phase == TunnelPhase.ERROR) {
+            connectedSinceMs = 0L
+        }
         TunnelStatusStore.update(TunnelUiState(phase, message))
+        updateNotification(message)
     }
 
     private fun log(level: ConnectionLogLevel, message: String) {
