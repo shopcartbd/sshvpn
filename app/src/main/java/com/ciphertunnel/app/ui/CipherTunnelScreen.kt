@@ -139,7 +139,6 @@ fun CipherTunnelScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val prefs = remember { context.getSharedPreferences("cipher_tunnel_profiles", Context.MODE_PRIVATE) }
-    val connectionLogs by ConnectionLogStore.entries.collectAsState()
 
     var currentDestination by rememberSaveable { mutableIntStateOf(AppDestination.HOME.ordinal) }
     var profileName by rememberSaveable { mutableStateOf(prefs.getString("profile_name", "My SlowDNS") ?: "My SlowDNS") }
@@ -168,9 +167,9 @@ fun CipherTunnelScreen(
     var v2Form by remember { mutableStateOf(loadV2Form(prefs)) }
     var v2Status by remember { mutableStateOf("") }
     var v2StatusOk by remember { mutableStateOf(true) }
-    val v2Build = v2Form.toLink()
-    val v2rayLink = v2Build.link?.toUri().orEmpty()
-    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    // Memoized: the link JSON is only rebuilt when the form changes, not on every recomposition.
+    val v2Build = remember(v2Form) { v2Form.toLink() }
+    val v2rayLink = remember(v2Build) { v2Build.link?.toUri().orEmpty() }
     var diagnosing by remember { mutableStateOf(false) }
     var diagnosticLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var lockedDialog by remember { mutableStateOf<LockedDialog?>(null) }
@@ -200,15 +199,7 @@ fun CipherTunnelScreen(
     val isConnecting = tunnelState.phase == TunnelPhase.CONNECTING
     val isError = tunnelState.phase == TunnelPhase.ERROR
 
-    LaunchedEffect(isConnected) {
-        elapsedSeconds = if (isConnected) elapsedSeconds else 0L
-        while (isConnected) {
-            delay(1_000)
-            elapsedSeconds += 1
-        }
-    }
-
-    fun saveProfile(): Boolean {
+    fun saveProfile(commit: Boolean = true): Boolean {
         return try {
             val saved = prefs.edit()
                 .putString("profile_name", profileName)
@@ -223,7 +214,10 @@ fun CipherTunnelScreen(
                 .putInt("speed_mode", speedMode)
                 .putInt("engine", engine)
                 .putV2Form(v2Form)
-                .commit()
+                .let { editor ->
+                    // Explicit saves wait for the disk; auto-save writes in the background.
+                    if (commit) editor.commit() else { editor.apply(); true }
+                }
             profileMessage = if (saved) {
                 "Saved on this device."
             } else {
@@ -299,7 +293,7 @@ fun CipherTunnelScreen(
 
     LaunchedEffect(profileName, dnsAddress, tunnelDomain, publicKey, sshHost, sshPort, sshFingerprint, username, password, speedMode, engine, v2Form) {
         delay(700)
-        saveProfile()
+        saveProfile(commit = false)
     }
 
     val destination = AppDestination.entries[currentDestination]
@@ -338,7 +332,6 @@ fun CipherTunnelScreen(
                 AppDestination.HOME -> HomeScreen(
                     profileName = profileName,
                     tunnelState = tunnelState,
-                    elapsedSeconds = elapsedSeconds,
                     speedMode = speedMode,
                     engine = engine,
                     onSpeedModeChange = { speedMode = it },
@@ -453,10 +446,7 @@ fun CipherTunnelScreen(
                     onSave = { saveProfile() }
                 )
 
-                AppDestination.LOGS -> LogsScreen(
-                    entries = connectionLogs,
-                    onClear = { ConnectionLogStore.clear() }
-                )
+                AppDestination.LOGS -> LogsRoute(onClear = { ConnectionLogStore.clear() })
 
                 AppDestination.SETTINGS -> SettingsScreen(
                     profileName = profileName,
@@ -571,6 +561,27 @@ fun CipherTunnelScreen(
     }
 }
 
+/** Ticks once a second while connected. Only the composable that shows it recomposes. */
+@Composable
+private fun rememberElapsedSeconds(active: Boolean): Long {
+    var seconds by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(active) {
+        seconds = 0L
+        while (active) {
+            delay(1_000)
+            seconds += 1
+        }
+    }
+    return seconds
+}
+
+/** Collects logs here so a new log line does not recompose the whole screen. */
+@Composable
+private fun LogsRoute(onClear: () -> Unit) {
+    val entries by ConnectionLogStore.entries.collectAsState()
+    LogsScreen(entries = entries, onClear = onClear)
+}
+
 @Composable
 private fun AppHeader(title: String, phase: TunnelPhase) {
     val status = statusFor(phase)
@@ -628,7 +639,6 @@ private fun statusFor(phase: TunnelPhase): StatusView = when (phase) {
 private fun HomeScreen(
     profileName: String,
     tunnelState: TunnelUiState,
-    elapsedSeconds: Long,
     speedMode: Int,
     engine: Int,
     onSpeedModeChange: (Int) -> Unit,
@@ -641,6 +651,7 @@ private fun HomeScreen(
     onPrimaryAction: () -> Unit
 ) {
     val status = statusFor(tunnelState.phase)
+    val elapsedSeconds = rememberElapsedSeconds(isConnected)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
