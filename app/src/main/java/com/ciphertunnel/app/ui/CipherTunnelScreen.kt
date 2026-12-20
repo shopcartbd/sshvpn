@@ -941,7 +941,6 @@ private fun ServerScreen(
     v2Status: String,
     v2StatusOk: Boolean,
     onV2Paste: () -> Unit,
-    onV2Save: () -> Unit,
     dnsAddress: String,
     onDnsChange: (String) -> Unit,
     tunnelDomain: String,
