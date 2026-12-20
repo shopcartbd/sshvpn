@@ -36,12 +36,6 @@ android {
         }
     }
 
-    androidResources {
-        // The Xray routing config uses no geoip/geosite rules, so these ~28 MB data files are never read.
-        // If geo rules are added later, remove this line.
-        ignoreAssetsPatterns += listOf("!geo*.dat")
-    }
-
     packaging {
         jniLibs {
             // Extract native libraries to disk: libdnstt.so is executed as a process.
@@ -116,3 +110,16 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+
+// The Xray aar ships ~28 MB of geoip/geosite data. The app's Xray config has no geo routing rules,
+// so these files are never read. They are removed from the merged assets before packaging.
+// If geo rules are added to XrayConfig later, delete this block.
+tasks.matching { it.name == "mergeDebugAssets" }.configureEach {
+    doLast {
+        outputs.files.files.forEach { dir ->
+            dir.walkTopDown()
+                .filter { it.isFile && it.name.matches(Regex("geo.*\\.dat")) }
+                .forEach { it.delete() }
+        }
+    }
+}
