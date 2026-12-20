@@ -43,7 +43,9 @@ fun V2Form.toLink(): V2Build {
     if (portNumber !in 1..65535) return V2Build(null, "Port must be between 1 and 65535.")
 
     val isShadowsocks = protocol == V2RayLink.Protocol.SHADOWSOCKS
-    val useTls = !isShadowsocks && (tls || protocol == V2RayLink.Protocol.TROJAN)
+    val isSocks = protocol == V2RayLink.Protocol.SOCKS
+    // Shadowsocks, SOCKS and HTTP proxies always run over plain TCP here; only HTTP may use TLS.
+    val useTls = !isShadowsocks && !isSocks && (tls || protocol == V2RayLink.Protocol.TROJAN)
     val link = V2RayLink(
         protocol = protocol,
         secret = secret.trim(),
@@ -51,7 +53,7 @@ fun V2Form.toLink(): V2Build {
         port = portNumber,
         security = if (useTls) "tls" else "none",
         sni = if (useTls) sni.trim() else "",
-        transport = if (isShadowsocks) "tcp" else transport,
+        transport = if (isShadowsocks || isSocks || protocol == V2RayLink.Protocol.HTTP) "tcp" else transport,
         path = path.trim(),
         hostHeader = hostHeader.trim(),
         name = "",

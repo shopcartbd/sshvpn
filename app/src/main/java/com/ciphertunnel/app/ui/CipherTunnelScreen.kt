@@ -174,8 +174,13 @@ fun CipherTunnelScreen(
     var probingDns by remember { mutableStateOf(false) }
     var probeMessage by rememberSaveable { mutableStateOf("") }
     var speedMode by rememberSaveable { mutableIntStateOf(prefs.getInt("speed_mode", 1).coerceIn(0, 2)) }
-    // SlowDNS is locked in this build; V2Ray is the only selectable engine.
-    var engine by rememberSaveable { mutableIntStateOf(ConnectionConfig.ENGINE_V2RAY) }
+    var engine by rememberSaveable {
+        mutableIntStateOf(
+            prefs.getInt("engine", ConnectionConfig.ENGINE_V2RAY)
+                .takeIf { it == ConnectionConfig.ENGINE_DNSTT || it == ConnectionConfig.ENGINE_V2RAY }
+                ?: ConnectionConfig.ENGINE_V2RAY
+        )
+    }
     var v2Form by remember { mutableStateOf(loadV2Form(prefs)) }
     var v2Status by remember { mutableStateOf("") }
     var v2StatusOk by remember { mutableStateOf(true) }
@@ -377,21 +382,8 @@ fun CipherTunnelScreen(
                             v2Form = link.toForm()
                             // Show what this app cannot run (for example grpc or reality) instead of hiding it.
                             val unsupported = XrayConfig.build(link).error
-                            v2Status = unsupported ?: "Filled from the link. Check the fields, then save."
+                            v2Status = unsupported ?: "Filled from the link. Check the fields below."
                             v2StatusOk = unsupported == null
-                        }
-                    },
-                    onV2Save = {
-                        val built = v2Form.toLink()
-                        if (built.error != null) {
-                            v2Status = built.error
-                            v2StatusOk = false
-                        } else if (saveProfile()) {
-                            v2Status = "Saved. Press Connect on Home."
-                            v2StatusOk = true
-                        } else {
-                            v2Status = profileMessage
-                            v2StatusOk = false
                         }
                     },
                     dnsAddress = dnsAddress,
@@ -979,10 +971,10 @@ private fun ServerScreen(
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Segment(
-                label = "SlowDNS · soon",
-                selected = false,
-                enabled = false,
-                onClick = {},
+                label = "SlowDNS",
+                selected = engine == ConnectionConfig.ENGINE_DNSTT,
+                enabled = true,
+                onClick = { onEngineChange(ConnectionConfig.ENGINE_DNSTT) },
                 modifier = Modifier.weight(1f)
             )
             Segment(
@@ -1002,8 +994,7 @@ private fun ServerScreen(
             error = v2Error,
             status = v2Status,
             statusOk = v2StatusOk,
-            onPaste = onV2Paste,
-            onSave = onV2Save
+            onPaste = onV2Paste
         )
     }
 
@@ -1408,14 +1399,16 @@ private fun V2RayForm(
     error: String?,
     status: String,
     statusOk: Boolean,
-    onPaste: () -> Unit,
-    onSave: () -> Unit
+    onPaste: () -> Unit
 ) {
     var secretVisible by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     val protocol = form.protocol
     val isShadowsocks = protocol == V2RayLink.Protocol.SHADOWSOCKS
-    val isProxy = protocol == V2RayLink.Protocol.SOCKS || protocol == V2RayLink.Protocol.HTTP
+    val isSocks = protocol == V2RayLink.Protocol.SOCKS
+    val isProxy = isSocks || protocol == V2RayLink.Protocol.HTTP
+    // SOCKS and Shadowsocks have no TLS or transport choice; HTTP proxies may use TLS (https proxy).
+    val tlsCapable = !isShadowsocks && !isSocks
     val tlsLocked = protocol == V2RayLink.Protocol.TROJAN
     val secretLabel = when (protocol) {
         V2RayLink.Protocol.VLESS, V2RayLink.Protocol.VMESS -> "UUID"
@@ -1441,7 +1434,7 @@ private fun V2RayForm(
                 onChange(form.copy(protocol = picked, tls = if (picked == V2RayLink.Protocol.TROJAN) true else form.tls))
             }
         )
-        if (!isShadowsocks) {
+        if (!isShadowsocks && !isProxy) {
             Spacer(Modifier.height(12.dp))
             DropdownField(
                 label = "Transport",
@@ -1501,7 +1494,7 @@ private fun V2RayForm(
             Spacer(Modifier.height(10.dp))
             AppInput(form.method, { onChange(form.copy(method = it)) }, "Method", KeyboardType.Ascii)
         }
-        if (!isShadowsocks) {
+        if (tlsCapable) {
             Spacer(Modifier.height(6.dp))
             FormSwitch(
                 label = "TLS",
@@ -1512,8 +1505,13 @@ private fun V2RayForm(
         }
     }
 
-    NeonCard(modifier = Modifier.clickable { advanced = !advanced }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    NeonCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { advanced = !advanced }
+        ) {
             SectionTitle("Advanced settings", Icons.Filled.Lock, modifier = Modifier.weight(1f))
             Icon(
                 if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -1523,11 +1521,11 @@ private fun V2RayForm(
         }
         if (advanced) {
             Spacer(Modifier.height(12.dp))
-            if (!isShadowsocks) {
+            if (tlsCapable) {
                 AppInput(form.sni, { onChange(form.copy(sni = it)) }, "SNI (optional)", KeyboardType.Ascii)
                 Spacer(Modifier.height(10.dp))
             }
-            if (!isShadowsocks && form.transport == "ws") {
+            if (!isShadowsocks && !isProxy && form.transport == "ws") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AppInput(form.path, { onChange(form.copy(path = it)) }, "WS path", KeyboardType.Ascii, Modifier.weight(1f))
                     AppInput(
@@ -1540,7 +1538,7 @@ private fun V2RayForm(
                 }
                 Spacer(Modifier.height(10.dp))
             }
-            if (!isShadowsocks && (form.tls || tlsLocked)) {
+            if (tlsCapable && (form.tls || tlsLocked)) {
                 FormSwitch(
                     label = "Allow insecure TLS (skip certificate check)",
                     checked = form.insecure,
@@ -1557,21 +1555,14 @@ private fun V2RayForm(
         }
     }
 
+    // Changes save on their own; this line shows whether the current values form a valid profile.
     NeonCard {
-        error?.let {
-            Text(it, color = CipherDanger, fontSize = 12.sp)
-            Spacer(Modifier.height(10.dp))
+        val (line, color) = when {
+            status.isNotBlank() -> Pair(status, if (statusOk) CipherSuccess else CipherDanger)
+            error != null -> Pair("Not ready: $error", CipherDanger)
+            else -> Pair("Ready. Changes are saved automatically.", CipherSuccess)
         }
-        GradientButton(text = "Save V2Ray profile", icon = Icons.Filled.CheckCircle, onClick = onSave)
-        if (status.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                status,
-                color = if (statusOk) CipherSuccess else CipherDanger,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        Text(line, color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

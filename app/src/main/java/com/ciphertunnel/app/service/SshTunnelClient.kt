@@ -74,6 +74,13 @@ internal class SshTunnelClient(
         }
         lastError = null
 
+        // Guard against an unset or invalid port (for example -1) before JSch sees it.
+        if (config.sshPort !in 1..65535) {
+            lastError = "SSH port is not set. Enter a port from 1 to 65535 in the SlowDNS settings."
+            onLog(ConnectionLogLevel.ERROR, lastError ?: "SSH port is invalid.")
+            return false
+        }
+
         try {
             val jsch = JSch()
             jsch.hostKeyRepository = if (config.sshHostKeyFingerprint.isBlank()) {
