@@ -93,7 +93,7 @@ object XrayConfig {
 
         // MTU must match VpnService.Builder.setMtu(1400); a mismatch causes stalled large transfers.
         val checkInbound = if (checkSocksPort != null) {
-            ""","{"tag":"check-in","listen":"127.0.0.1","port":$checkSocksPort,"protocol":"socks",""" +
+            """,{"tag":"check-in","listen":"127.0.0.1","port":$checkSocksPort,"protocol":"socks",""" +
                 """"settings":{"auth":"noauth","udp":false}}"""
         } else {
             ""

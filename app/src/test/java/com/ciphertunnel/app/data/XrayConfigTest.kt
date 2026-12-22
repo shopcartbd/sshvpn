@@ -52,4 +52,82 @@ class XrayConfigTest {
     fun escapesQuotesInStrings() {
         assertEquals("\"a\\\"b\\\\c\"", XrayConfig.str("a\"b\\c"))
     }
+
+    @Test
+    fun checkInboundConfigIsValidJson() {
+        // Regression: a stray quote before the check inbound made Xray fail with
+        // "invalid character 't' after array element" on every V2Ray connect.
+        val links = listOf(
+            "vless://$uuid@example.com:443?security=tls&type=ws&path=%2Fws&host=cdn.example.com&fragment=1",
+            "trojan://pass@example.com:443?security=tls",
+            "socks://example.com:1080",
+            vmessLink(security = "tls"),
+            vmessLink(security = "")
+        )
+        for (link in links) {
+            val parsed = V2RayLink.parse(link)
+            assertTrue("Link did not parse: $link", parsed != null)
+            val json = XrayConfig.build(parsed!!, checkSocksPort = 7100).json!!
+            assertJsonShape(json)
+            assertTrue(json.contains("{\"tag\":\"check-in\",\"listen\":\"127.0.0.1\",\"port\":7100"))
+            assertTrue(json.contains("\"inboundTag\":[\"tun-in\",\"check-in\"]"))
+        }
+    }
+
+    @Test
+    fun tunOnlyConfigIsValidJson() {
+        val json = XrayConfig.build(V2RayLink.parse("vless://$uuid@example.com:443?security=none")!!).json!!
+        assertJsonShape(json)
+        assertTrue(json.contains("\"MTU\":1400"))
+        assertTrue(!json.contains("check-in"))
+    }
+
+    private fun vmessLink(security: String): String {
+        val json = """{"add":"example.com","port":"443","id":"$uuid","aid":"0","scy":"auto","net":"tcp",""" +
+            """"type":"none","host":"","path":"","tls":"$security","sni":"","v":"2","ps":"test"}"""
+        return "vmess://" + java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * Checks the JSON structure without a JSON library: brackets must pair up, and a string
+     * must be followed by ':' ',' '}' or ']'. This catches stray quotes like  ,"{"tag"  .
+     */
+    private fun assertJsonShape(json: String) {
+        val stack = mutableListOf<Char>()
+        var inString = false
+        var escaped = false
+        var afterString = false
+        for ((index, c) in json.withIndex()) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> {
+                        inString = false
+                        afterString = true
+                    }
+                }
+                continue
+            }
+            if (c.isWhitespace()) continue
+            if (afterString) {
+                assertTrue(
+                    "Unexpected '$c' right after a string at index $index",
+                    c == ':' || c == ',' || c == '}' || c == ']'
+                )
+                afterString = false
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> stack.add(c)
+                '}' -> {
+                    assertTrue("Unmatched '}' at index $index", stack.isNotEmpty() && stack.removeAt(stack.size - 1) == '{')
+                }
+                ']' -> {
+                    assertTrue("Unmatched ']' at index $index", stack.isNotEmpty() && stack.removeAt(stack.size - 1) == '[')
+                }
+            }
+        }
+        assertTrue("Unclosed brackets in JSON", stack.isEmpty() && !inString)
+    }
 }
