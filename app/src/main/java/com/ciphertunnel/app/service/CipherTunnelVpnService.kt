@@ -202,7 +202,7 @@ class CipherTunnelVpnService : VpnService() {
                     val started = candidate.start(
                         resolver = endpoint.toString(),
                         domain = config.tunnelDomain.trim().trimEnd('.'),
-                        publicKey = config.publicKey.trim(),
+                        publicKey = ConnectionConfig.normalizePublicKey(config.publicKey) ?: config.publicKey.trim(),
                         localPort = SshTunnelClient.DNSTT_TCP_PORT
                     )
                     if (started) {
@@ -299,8 +299,6 @@ class CipherTunnelVpnService : VpnService() {
         val json = built.json ?: throw IllegalArgumentException(built.error ?: "Unsupported V2Ray link.")
         log(ConnectionLogLevel.INFO, "Starting the Xray (V2Ray) engine. The link secret is not logged.")
 
-        establishVpnInterface(PUBLIC_DNS_IPV4)
-        if (!shouldRun.get()) return
         publish(TunnelPhase.CONNECTING, "Starting the Xray core…")
         val engine = XrayEngine { message -> log(ConnectionLogLevel.INFO, "Xray: $message") }
         xrayEngine = engine
@@ -320,6 +318,11 @@ class CipherTunnelVpnService : VpnService() {
                 "The server did not answer ($routeError). Check the network, server address, port and UUID or password."
             )
         }
+
+        // Only now create the VPN interface: the core already answers locally, so traffic has somewhere to go.
+        publish(TunnelPhase.CONNECTING, "Opening the Android VPN interface…")
+        establishVpnInterface(PUBLIC_DNS_IPV4)
+        if (!shouldRun.get()) return
 
         isRunning.set(true)
         connectedAtMillis = System.currentTimeMillis()

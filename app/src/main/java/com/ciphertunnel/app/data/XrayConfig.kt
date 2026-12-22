@@ -70,8 +70,9 @@ object XrayConfig {
 
         val serverName = link.sni.ifBlank { link.address }
         val tls = if (link.security == "tls") {
-            val insecure = if (link.allowInsecure) ""","allowInsecure":true""" else ""
-            ""","security":"tls","tlsSettings":{"serverName":${str(serverName)}$insecure}"""
+            // "allowInsecure" was removed from Xray and makes the config fail. Name verification replaces it.
+            val verify = if (link.allowInsecure) ""","verifyPeerCertByName":${str(serverName)}""" else ""
+            ""","security":"tls","tlsSettings":{"serverName":${str(serverName)}$verify}"""
         } else {
             ""
         }

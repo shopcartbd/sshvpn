@@ -35,8 +35,9 @@ data class ConnectionConfig(
             return "Enter the delegated DNSTT tunnel domain, for example tunnel.example.com."
         }
 
-        if (!publicKey.trim().matches(Regex("^[0-9a-fA-F]{64}$"))) {
-            return "The DNSTT public key must contain exactly 64 hexadecimal characters."
+        if (normalizePublicKey(publicKey) == null) {
+            return "The DNSTT public key must be 64 hex characters, or base64 of 32 bytes. " +
+                "It has ${publicKey.trim().length} characters."
         }
 
         val host = sshHost.trim().removeSurrounding("[", "]")
@@ -122,6 +123,20 @@ data class ConnectionConfig(
 
         private fun normalizeFingerprint(raw: String): String =
             raw.trim().replace("=", "")
+
+        /** Returns the key as 64 lowercase hex characters, or null. Accepts hex or base64 (standard or URL-safe). */
+        fun normalizePublicKey(raw: String): String? {
+            val text = raw.trim()
+            if (text.matches(Regex("^[0-9a-fA-F]{64}$"))) return text.lowercase()
+            return try {
+                val base = text.replace('-', '+').replace('_', '/')
+                val padded = base + "=".repeat((4 - base.length % 4) % 4)
+                val bytes = java.util.Base64.getDecoder().decode(padded)
+                if (bytes.size == 32) bytes.joinToString("") { "%02x".format(it) } else null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
 
         private fun isValidDomain(value: String): Boolean {
             if (value.length !in 1..253) return false
