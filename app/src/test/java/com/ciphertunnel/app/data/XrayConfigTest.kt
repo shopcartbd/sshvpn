@@ -54,7 +54,7 @@ class XrayConfigTest {
     }
 
     @Test
-    fun checkInboundConfigIsValidJson() {
+    fun socksInboundConfigIsValidJson() {
         // Regression: a stray quote before the check inbound made Xray fail with
         // "invalid character 't' after array element" on every V2Ray connect.
         val links = listOf(
@@ -67,19 +67,22 @@ class XrayConfigTest {
         for (link in links) {
             val parsed = V2RayLink.parse(link)
             assertTrue("Link did not parse: $link", parsed != null)
-            val json = XrayConfig.build(parsed!!, checkSocksPort = 7100).json!!
+            val json = XrayConfig.build(parsed!!, XrayConfig.LocalSocks(7100, "user-x", "pass-y")).json!!
             assertJsonShape(json)
-            assertTrue(json.contains("{\"tag\":\"check-in\",\"listen\":\"127.0.0.1\",\"port\":7100"))
-            assertTrue(json.contains("\"inboundTag\":[\"tun-in\",\"check-in\"]"))
+            assertTrue(json.contains("\"tag\":\"socks-in\""))
+            assertTrue(json.contains("\"auth\":\"password\""))
+            assertTrue(json.contains("\"accounts\":[{\"user\":\"user-x\",\"pass\":\"pass-y\"}]"))
+            assertTrue(json.contains("\"inboundTag\":[\"socks-in\"]"))
+            assertTrue(!json.contains("\"tun\""))
         }
     }
 
     @Test
-    fun tunOnlyConfigIsValidJson() {
+    fun outboundOnlyConfigIsValidJson() {
         val json = XrayConfig.build(V2RayLink.parse("vless://$uuid@example.com:443?security=none")!!).json!!
         assertJsonShape(json)
-        assertTrue(json.contains("\"MTU\":1400"))
-        assertTrue(!json.contains("check-in"))
+        assertTrue(json.contains("\"inbounds\":[]"))
+        assertTrue(json.contains("\"rules\":[]"))
     }
 
     private fun vmessLink(security: String): String {

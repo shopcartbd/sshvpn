@@ -3,15 +3,22 @@ package com.ciphertunnel.app.data
 /**
  * Builds an Xray JSON config for one outbound from a parsed [V2RayLink].
  * Supports TCP and WebSocket transports, with TLS or no security.
+ *
+ * The config does not use Xray's own TUN inbound. The app owns the VPN interface and forwards
+ * its TCP flows to the local SOCKS inbound below. That way the app can see the packets, count
+ * traffic, and report a real failure instead of a silent "Connected".
  */
 object XrayConfig {
     data class Result(val json: String?, val error: String?)
 
+    /** Loopback SOCKS5 inbound that the app connects to. The username and password are random per connection. */
+    data class LocalSocks(val port: Int, val username: String, val password: String)
+
     /**
-     * [checkSocksPort]: when set, adds a loopback SOCKS inbound that goes through the same proxy outbound.
-     * The app uses it to test that the server really answers before it reports "Connected".
+     * [socks]: the local inbound the app uses. Null builds the outbound only, which is enough
+     * for validating a link in the UI.
      */
-    fun build(link: V2RayLink, checkSocksPort: Int? = null): Result {
+    fun build(link: V2RayLink, socks: LocalSocks? = null): Result {
         if (link.transport != "tcp" && link.transport != "ws") {
             return Result(null, "Transport '${link.transport}' is not supported yet. Use TCP or WebSocket.")
         }
@@ -80,8 +87,6 @@ object XrayConfig {
             ""
         }
 
-        // The TUN inbound receives the VPN interface fd (passed separately to the core).
-        // All traffic is routed to the single proxy outbound.
         // Fragment: a freedom outbound splits the TLS ClientHello; the proxy dials through it.
         val useFragment = link.fragment && link.security == "tls"
         val sockopt = if (useFragment) ""","sockopt":{"dialerProxy":"fragment"}""" else ""
@@ -91,20 +96,25 @@ object XrayConfig {
             ""
         }
 
-        // MTU must match VpnService.Builder.setMtu(1400); a mismatch causes stalled large transfers.
-        val checkInbound = if (checkSocksPort != null) {
-            """,{"tag":"check-in","listen":"127.0.0.1","port":$checkSocksPort,"protocol":"socks",""" +
-                """"settings":{"auth":"noauth","udp":false}}"""
+        // Only the app's local SOCKS inbound is accepted, and only with its random credentials.
+        // Without this, any app on the phone could use the loopback port.
+        val inbounds = if (socks != null) {
+            """[{"tag":"socks-in","listen":"127.0.0.1","port":${socks.port},"protocol":"socks",""" +
+                """"settings":{"auth":"password","accounts":[{"user":${str(socks.username)},"pass":${str(socks.password)}}],"udp":false}}]"""
         } else {
-            ""
+            "[]"
         }
-        val inboundTags = if (checkSocksPort != null) "\"tun-in\",\"check-in\"" else "\"tun-in\""
+        val rules = if (socks != null) {
+            """[{"type":"field","inboundTag":["socks-in"],"outboundTag":"proxy"}]"""
+        } else {
+            "[]"
+        }
 
         val json = """{"log":{"loglevel":"warning"},""" +
-            """"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0","MTU":1400}}$checkInbound],""" +
+            """"inbounds":$inbounds,""" +
             """"outbounds":[{"tag":"proxy","protocol":"$protocol","settings":$settings,""" +
             """"streamSettings":{"network":"${link.transport}"$tls$ws$sockopt}}$fragmentOutbound],""" +
-            """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":[$inboundTags],"outboundTag":"proxy"}]}}"""
+            """"routing":{"domainStrategy":"AsIs","rules":$rules}}"""
         return Result(json, null)
     }
 

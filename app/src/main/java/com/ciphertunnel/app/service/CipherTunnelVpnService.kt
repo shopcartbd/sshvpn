@@ -96,6 +96,9 @@ class CipherTunnelVpnService : VpnService() {
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var activeConfig: ConnectionConfig? = null
     @Volatile private var resolver: DnsEndpoint? = null
+    /** Where the packet loop forwards TCP and DNS: SSH's SOCKS port (SlowDNS) or Xray's SOCKS inbound (V2Ray). */
+    @Volatile private var socksEndpoint: SocksEndpoint? = null
+    private data class SocksEndpoint(val port: Int, val username: String, val password: String)
     @Volatile private var vpnLoopThread: Thread? = null
     @Volatile private var healthThread: Thread? = null
     @Volatile private var connectThread: Thread? = null
@@ -239,6 +242,7 @@ class CipherTunnelVpnService : VpnService() {
                 throw IOException(sshError)
             }
             if (!ssh.isConnected()) throw IOException("The SSH forwarding session is not active.")
+            socksEndpoint = SocksEndpoint(SshTunnelClient.SSH_SOCKS_PORT, ssh.localProxyUsername, ssh.localProxyPassword)
             if (!shouldRun.get()) return
             publish(TunnelPhase.CONNECTING, "Checking that data passes through the tunnel…")
             val routeError = waitForRoute(DNSTT_FIRST_CHECK_MS) {
@@ -289,24 +293,26 @@ class CipherTunnelVpnService : VpnService() {
     private fun connectXray(config: ConnectionConfig) {
         val link = V2RayLink.parse(config.v2rayLink)
             ?: throw IllegalArgumentException("The V2Ray link could not be read.")
-        val checkPort = freeLoopbackPort()
-        val built = XrayConfig.build(link, checkSocksPort = checkPort)
+        val port = freeLoopbackPort()
+        val endpoint = SocksEndpoint(port, randomToken(), randomToken())
+        val built = XrayConfig.build(link, XrayConfig.LocalSocks(port, endpoint.username, endpoint.password))
         val json = built.json ?: throw IllegalArgumentException(built.error ?: "Unsupported V2Ray link.")
         log(ConnectionLogLevel.INFO, "Starting the Xray (V2Ray) engine. The link secret is not logged.")
 
         establishVpnInterface(PUBLIC_DNS_IPV4)
         if (!shouldRun.get()) return
-        val fd = vpnInterface?.fd ?: throw IOException("The VPN interface is not available.")
-
         publish(TunnelPhase.CONNECTING, "Starting the Xray core…")
         val engine = XrayEngine { message -> log(ConnectionLogLevel.INFO, "Xray: $message") }
         xrayEngine = engine
-        engine.start(json, fd)
+        // The app keeps the VPN fd and forwards its TCP flows and DNS into the Xray SOCKS inbound.
+        engine.start(json)
+        socksEndpoint = endpoint
+        resolver = DnsEndpoint(PUBLIC_DNS_IPV4, 53)
         if (!shouldRun.get()) return
 
         publish(TunnelPhase.CONNECTING, "Checking that the server answers…")
         val routeError = waitForRoute(V2RAY_FIRST_CHECK_MS) {
-            probeThroughSocks(checkPort, null, null, V2RAY_PROBE_TIMEOUT_MS)
+            probeThroughSocks(endpoint.port, endpoint.username, endpoint.password, V2RAY_PROBE_TIMEOUT_MS)
         }
         if (!shouldRun.get()) return
         if (routeError != null) {
@@ -322,23 +328,64 @@ class CipherTunnelVpnService : VpnService() {
         updateNotification("Secure route active")
         publish(TunnelPhase.CONNECTED, "Connected · the server answered through V2Ray.")
         log(ConnectionLogLevel.SUCCESS, "V2Ray connected through ${link.protocol.name.lowercase()}; test request succeeded.")
-        healthThread = Thread({ monitorXrayRoute(checkPort) }, "cipher-vpn-health").apply {
+        vpnLoopThread = Thread({ runVpnLoop() }, "cipher-vpn-packet-loop").apply {
+            isDaemon = true
+            start()
+        }
+        healthThread = Thread({ monitorXrayRoute() }, "cipher-vpn-health").apply {
             isDaemon = true
             start()
         }
     }
 
-    /** Keeps checking the V2Ray route. Two failures in a row trigger a reconnect (for example after Wi-Fi drops). */
-    private fun monitorXrayRoute(checkPort: Int) {
+    /**
+     * Checks the V2Ray route every 15 seconds and updates the traffic counters every second.
+     * Two failed checks in a row trigger a reconnect (for example after Wi-Fi drops).
+     * If no app traffic has crossed the VPN after 30 seconds, the log says so.
+     */
+    private fun monitorXrayRoute() {
         var failures = 0
+        var tick = 0L
+        var previousTx = txBytes.get()
+        var previousRx = rxBytes.get()
+        var trafficWarned = false
         while (shouldRun.get()) {
-            try { Thread.sleep(V2RAY_CHECK_INTERVAL_MS) } catch (_: InterruptedException) { return }
+            try { Thread.sleep(1_000) } catch (_: InterruptedException) { return }
             if (!shouldRun.get()) return
-            val error = probeThroughSocks(checkPort, null, null, V2RAY_PROBE_TIMEOUT_MS)
+            tick++
+            val elapsed = if (connectedAtMillis > 0) {
+                (System.currentTimeMillis() - connectedAtMillis) / 1000
+            } else 0
+            val currentTx = txBytes.get()
+            val currentRx = rxBytes.get()
+            if (!trafficWarned && elapsed >= 30 && currentTx == 0L && currentRx == 0L) {
+                trafficWarned = true
+                log(
+                    ConnectionLogLevel.WARNING,
+                    "No app traffic has crossed the VPN after 30 seconds. Open a website in a browser to test."
+                )
+            }
+            TunnelStatusStore.update(
+                TunnelUiState(
+                    TunnelPhase.CONNECTED,
+                    "Connected · V2Ray route verified.",
+                    currentTx,
+                    currentRx,
+                    elapsed,
+                    (currentTx - previousTx).coerceAtLeast(0),
+                    (currentRx - previousRx).coerceAtLeast(0)
+                )
+            )
+            previousTx = currentTx
+            previousRx = currentRx
+
+            if (tick % (V2RAY_CHECK_INTERVAL_MS / 1000) != 0L) continue
+            val endpoint = socksEndpoint ?: return
+            val error = probeThroughSocks(endpoint.port, endpoint.username, endpoint.password, V2RAY_PROBE_TIMEOUT_MS)
             if (!shouldRun.get()) return
             if (error == null) {
                 failures = 0
-                if (System.currentTimeMillis() - connectedAtMillis >= 120_000) reconnectAttempts.set(0)
+                if (elapsed >= 120) reconnectAttempts.set(0)
             } else {
                 failures++
                 log(ConnectionLogLevel.WARNING, "Route check failed ($failures of 2): $error")
@@ -361,6 +408,13 @@ class CipherTunnelVpnService : VpnService() {
             try { Thread.sleep(1_500) } catch (_: InterruptedException) { break }
         }
         return lastError
+    }
+
+    /** Random credentials for the local SOCKS inbound, so other apps on the phone cannot use it. */
+    private fun randomToken(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun freeLoopbackPort(): Int =
@@ -537,14 +591,14 @@ class CipherTunnelVpnService : VpnService() {
                 try {
                     acquired = handshakeSemaphore.tryAcquire(30, TimeUnit.SECONDS)
                     if (!acquired || !shouldRun.get()) return@execute
-                    val sshClient = sshTunnelClient ?: return@execute
+                    val proxy = socksEndpoint ?: return@execute
                     val proxyStream = Socks5Client(
                         proxyHost = "127.0.0.1",
-                        proxyPort = SshTunnelClient.SSH_SOCKS_PORT,
+                        proxyPort = proxy.port,
                         targetHost = targetHost,
                         targetPort = tcp.destinationPort,
-                        proxyUsername = sshClient.localProxyUsername,
-                        proxyPassword = sshClient.localProxyPassword
+                        proxyUsername = proxy.username,
+                        proxyPassword = proxy.password
                     )
                     val connection = TcpConnection(
                         sourceIp = ip.sourceIp,
@@ -653,11 +707,11 @@ class CipherTunnelVpnService : VpnService() {
         val socket = Socket()
         socket.tcpNoDelay = true
         socket.soTimeout = 30_000
-        socket.connect(InetSocketAddress("127.0.0.1", SshTunnelClient.SSH_SOCKS_PORT), 10_000)
+        val proxy = socksEndpoint ?: throw IOException("Local proxy is not active")
+        socket.connect(InetSocketAddress("127.0.0.1", proxy.port), 10_000)
         socket.use { local ->
             val input = DataInputStream(local.getInputStream())
             val output = DataOutputStream(local.getOutputStream())
-            val sshClient = sshTunnelClient ?: throw IOException("SSH proxy is not active")
             output.write(byteArrayOf(5, 1, 2))
             output.flush()
             val method = ByteArray(2)
@@ -665,8 +719,8 @@ class CipherTunnelVpnService : VpnService() {
             if ((method[0].toInt() and 0xff) != 5 || (method[1].toInt() and 0xff) != 2) {
                 throw IOException("Local SSH proxy rejected DNS authentication")
             }
-            val username = sshClient.localProxyUsername.toByteArray(Charsets.US_ASCII)
-            val password = sshClient.localProxyPassword.toByteArray(Charsets.US_ASCII)
+            val username = proxy.username.toByteArray(Charsets.US_ASCII)
+            val password = proxy.password.toByteArray(Charsets.US_ASCII)
             output.writeByte(1)
             output.writeByte(username.size)
             output.write(username)
@@ -1027,6 +1081,7 @@ class CipherTunnelVpnService : VpnService() {
         dnsttClient = null
         try { xrayEngine?.stop() } catch (e: Exception) { Log.w(TAG, "Xray stop: ${e.message}") }
         xrayEngine = null
+        socksEndpoint = null
         try { vpnInterface?.close() } catch (_: Exception) {}
         vpnInterface = null
         tcpConnections.values.forEach { it.close() }

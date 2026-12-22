@@ -12,7 +12,7 @@ class XrayEngine(private val onStatus: (String) -> Unit) {
 
     private var controller: CoreController? = null
 
-    fun start(configJson: String, tunFd: Int) {
+    fun start(configJson: String) {
         stop()
         val handler = object : CoreCallbackHandler {
             override fun startup(): Long {
@@ -32,7 +32,8 @@ class XrayEngine(private val onStatus: (String) -> Unit) {
         }
         val core = Libv2ray.newCoreController(handler)
         controller = core
-        core.startLoop(configJson, tunFd)
+        // No TUN inbound: the app forwards traffic into the SOCKS inbound, so no fd is passed.
+        core.startLoop(configJson, 0)
     }
 
     fun stop() {
