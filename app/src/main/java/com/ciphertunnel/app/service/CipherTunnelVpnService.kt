@@ -28,6 +28,9 @@ import java.io.DataOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ServerSocket
+import java.io.InputStream
+import java.io.EOFException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -56,7 +59,16 @@ class CipherTunnelVpnService : VpnService() {
         private const val VPN_CLIENT_IPV6 = "fd00:4354:554e::2"
         private const val TUNNEL_MTU = 1400
         private const val MAX_RECONNECT_ATTEMPTS = 5
-
+        // Public DNS for the V2Ray path: queries travel through the proxy like any other UDP.
+        private const val PUBLIC_DNS_IPV4 = "1.1.1.1"
+        // Route checks: a plain HTTP request that returns 204 when the internet is reachable.
+        private const val ROUTE_CHECK_HOST = "connectivitycheck.gstatic.com"
+        private const val ROUTE_CHECK_PATH = "/generate_204"
+        private const val V2RAY_FIRST_CHECK_MS = 30_000L
+        private const val V2RAY_CHECK_INTERVAL_MS = 15_000L
+        private const val V2RAY_PROBE_TIMEOUT_MS = 10_000
+        private const val DNSTT_FIRST_CHECK_MS = 90_000L
+        private const val DNSTT_PROBE_TIMEOUT_MS = 25_000
         val isRunning = AtomicBoolean(false)
     }
 
@@ -154,7 +166,10 @@ class CipherTunnelVpnService : VpnService() {
                     Log.e(TAG, message, t)
                     log(ConnectionLogLevel.ERROR, message)
                     runCatching { xrayEngine?.stop() }
-                    stopWithError(message.take(240))
+                    // Network problems can clear up (Wi-Fi or mobile data returns), so retry them.
+                    // Configuration problems will not fix themselves, so stop with the message.
+                    if (t is IOException) scheduleReconnect(message.take(240))
+                    else stopWithError(message.take(240))
                 }
                 return
             }
@@ -225,6 +240,19 @@ class CipherTunnelVpnService : VpnService() {
             }
             if (!ssh.isConnected()) throw IOException("The SSH forwarding session is not active.")
             if (!shouldRun.get()) return
+            publish(TunnelPhase.CONNECTING, "Checking that data passes through the tunnel…")
+            val routeError = waitForRoute(DNSTT_FIRST_CHECK_MS) {
+                probeThroughSocks(
+                    SshTunnelClient.SSH_SOCKS_PORT,
+                    ssh.localProxyUsername,
+                    ssh.localProxyPassword,
+                    DNSTT_PROBE_TIMEOUT_MS
+                )
+            }
+            if (!shouldRun.get()) return
+            if (routeError != null) {
+                throw IOException("SSH signed in, but no data came back through the tunnel ($routeError).")
+            }
             log(ConnectionLogLevel.SUCCESS, "SSH session authenticated and host key verified.")
 
             isRunning.set(true)
@@ -257,15 +285,16 @@ class CipherTunnelVpnService : VpnService() {
         }
     }
 
-    /** V2Ray path: the Xray core owns the TUN fd; the DNSTT/SSH path is not used. */
+    /** V2Ray path: the Xray core owns the TUN fd. "Connected" is shown only after a real request succeeds. */
     private fun connectXray(config: ConnectionConfig) {
         val link = V2RayLink.parse(config.v2rayLink)
             ?: throw IllegalArgumentException("The V2Ray link could not be read.")
-        val json = XrayConfig.build(link).json
-            ?: throw IllegalArgumentException(XrayConfig.build(link).error ?: "Unsupported V2Ray link.")
+        val checkPort = freeLoopbackPort()
+        val built = XrayConfig.build(link, checkSocksPort = checkPort)
+        val json = built.json ?: throw IllegalArgumentException(built.error ?: "Unsupported V2Ray link.")
         log(ConnectionLogLevel.INFO, "Starting the Xray (V2Ray) engine. The link secret is not logged.")
 
-        establishVpnInterface()
+        establishVpnInterface(PUBLIC_DNS_IPV4)
         if (!shouldRun.get()) return
         val fd = vpnInterface?.fd ?: throw IOException("The VPN interface is not available.")
 
@@ -275,25 +304,153 @@ class CipherTunnelVpnService : VpnService() {
         engine.start(json, fd)
         if (!shouldRun.get()) return
 
+        publish(TunnelPhase.CONNECTING, "Checking that the server answers…")
+        val routeError = waitForRoute(V2RAY_FIRST_CHECK_MS) {
+            probeThroughSocks(checkPort, null, null, V2RAY_PROBE_TIMEOUT_MS)
+        }
+        if (!shouldRun.get()) return
+        if (routeError != null) {
+            throw IOException(
+                "The server did not answer ($routeError). Check the network, server address, port and UUID or password."
+            )
+        }
+
         isRunning.set(true)
         connectedAtMillis = System.currentTimeMillis()
         txBytes.set(0)
         rxBytes.set(0)
         updateNotification("Secure route active")
-        publish(TunnelPhase.CONNECTED, "Connected · V2Ray (Xray) engine running.")
-        log(ConnectionLogLevel.SUCCESS, "V2Ray connected through ${link.protocol.name.lowercase()}.")
+        publish(TunnelPhase.CONNECTED, "Connected · the server answered through V2Ray.")
+        log(ConnectionLogLevel.SUCCESS, "V2Ray connected through ${link.protocol.name.lowercase()}; test request succeeded.")
+        healthThread = Thread({ monitorXrayRoute(checkPort) }, "cipher-vpn-health").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** Keeps checking the V2Ray route. Two failures in a row trigger a reconnect (for example after Wi-Fi drops). */
+    private fun monitorXrayRoute(checkPort: Int) {
+        var failures = 0
+        while (shouldRun.get()) {
+            try { Thread.sleep(V2RAY_CHECK_INTERVAL_MS) } catch (_: InterruptedException) { return }
+            if (!shouldRun.get()) return
+            val error = probeThroughSocks(checkPort, null, null, V2RAY_PROBE_TIMEOUT_MS)
+            if (!shouldRun.get()) return
+            if (error == null) {
+                failures = 0
+                if (System.currentTimeMillis() - connectedAtMillis >= 120_000) reconnectAttempts.set(0)
+            } else {
+                failures++
+                log(ConnectionLogLevel.WARNING, "Route check failed ($failures of 2): $error")
+                if (failures >= 2) {
+                    scheduleReconnect("The V2Ray route stopped answering ($error).")
+                    return
+                }
+            }
+        }
+    }
+
+    /** Retries [probe] until it succeeds (returns null) or [timeoutMs] passes. Returns null or the last error. */
+    private fun waitForRoute(timeoutMs: Long, probe: () -> String?): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastError: String? = "no answer"
+        while (shouldRun.get()) {
+            lastError = probe()
+            if (lastError == null) return null
+            if (System.currentTimeMillis() >= deadline) break
+            try { Thread.sleep(1_500) } catch (_: InterruptedException) { break }
+        }
+        return lastError
+    }
+
+    private fun freeLoopbackPort(): Int =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    /**
+     * Opens a SOCKS5 connection through the local port, requests a plain HTTP page that answers 204,
+     * and checks the reply. Returns null on success, or a short reason on failure.
+     */
+    private fun probeThroughSocks(port: Int, username: String?, password: String?, timeoutMs: Int): String? {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 3_000)
+                socket.soTimeout = timeoutMs
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
+
+                if (username != null && password != null) {
+                    output.write(byteArrayOf(5, 1, 2))
+                    output.flush()
+                    if (readExactBytes(input, 2)[1].toInt() != 2) return "the local proxy did not accept its login"
+                    val user = username.toByteArray(Charsets.US_ASCII)
+                    val pass = password.toByteArray(Charsets.US_ASCII)
+                    output.write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(pass.size.toByte()) + pass)
+                    output.flush()
+                    if (readExactBytes(input, 2)[1].toInt() != 0) return "the local proxy rejected its login"
+                } else {
+                    output.write(byteArrayOf(5, 1, 0))
+                    output.flush()
+                    if (readExactBytes(input, 2)[1].toInt() != 0) return "the local proxy needs a login"
+                }
+
+                val host = ROUTE_CHECK_HOST.toByteArray(Charsets.US_ASCII)
+                output.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host + byteArrayOf(0, 80.toByte()))
+                output.flush()
+                val header = readExactBytes(input, 4)
+                if (header[1].toInt() != 0) return "the route refused the request (code ${header[1].toInt()})"
+                val addressLength = when (header[3].toInt()) {
+                    1 -> 4
+                    4 -> 16
+                    3 -> readExactBytes(input, 1)[0].toInt() and 0xff
+                    else -> return "unexpected reply from the local proxy"
+                }
+                readExactBytes(input, addressLength + 2)
+
+                val request = "GET $ROUTE_CHECK_PATH HTTP/1.1\r\nHost: $ROUTE_CHECK_HOST\r\n" +
+                    "Connection: close\r\nUser-Agent: CipherVPN\r\n\r\n"
+                output.write(request.toByteArray(Charsets.US_ASCII))
+                output.flush()
+                val statusLine = readAsciiLine(input)
+                val code = statusLine.split(' ').getOrNull(1)
+                if (code == "204" || code == "200") null
+                else "no valid HTTP answer (${statusLine.take(40).ifBlank { "empty reply" }})"
+            }
+        } catch (e: Exception) {
+            e.message?.take(120)?.ifBlank { null } ?: e.javaClass.simpleName
+        }
+    }
+
+    private fun readExactBytes(input: InputStream, count: Int): ByteArray {
+        val buffer = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val n = input.read(buffer, read, count - read)
+            if (n < 0) throw EOFException("the connection closed early")
+            read += n
+        }
+        return buffer
+    }
+
+    private fun readAsciiLine(input: InputStream): String {
+        val line = StringBuilder()
+        while (line.length < 512) {
+            val b = input.read()
+            if (b < 0 || b == '\n'.code) break
+            if (b != '\r'.code) line.append(b.toChar())
+        }
+        return line.toString()
     }
 
     private fun dnsttBinary(): File = File(applicationInfo.nativeLibraryDir, "libdnstt.so")
 
-    private fun establishVpnInterface() {
+    private fun establishVpnInterface(dnsServer: String = VPN_DNS_IPV4) {
         acquireWakeLock()
         val builder = Builder()
             .setSession("Cipher VPN")
             .setMtu(TUNNEL_MTU)
             .addAddress(VPN_CLIENT_IPV4, 32)
             .addAddress(VPN_CLIENT_IPV6, 128)
-            .addDnsServer(VPN_DNS_IPV4)
+            .addDnsServer(dnsServer)
             .addRoute("0.0.0.0", 0)
             // Capture IPv6 too, but intentionally drop it in this TCP-only backend to prevent leaks.
             .addRoute("::", 0)
@@ -600,6 +757,8 @@ class CipherTunnelVpnService : VpnService() {
     private fun monitorConnection() {
         var previousTx = txBytes.get()
         var previousRx = rxBytes.get()
+        var routeFailures = 0
+        var tick = 0L
         while (shouldRun.get()) {
             try { Thread.sleep(1_000) } catch (_: InterruptedException) { return }
             if (shouldRun.get() && sshTunnelClient?.isConnected() != true) {
@@ -609,6 +768,29 @@ class CipherTunnelVpnService : VpnService() {
             if (shouldRun.get() && dnsttClient?.isRunning() != true) {
                 scheduleReconnect("The DNSTT transport stopped.")
                 return
+            }
+            // Every 20 seconds, confirm that data still passes. Two misses in a row trigger a reconnect.
+            tick++
+            if (shouldRun.get() && tick % 20L == 0L) {
+                val ssh = sshTunnelClient
+                if (ssh != null) {
+                    val error = probeThroughSocks(
+                        SshTunnelClient.SSH_SOCKS_PORT,
+                        ssh.localProxyUsername,
+                        ssh.localProxyPassword,
+                        DNSTT_PROBE_TIMEOUT_MS
+                    )
+                    if (error == null) {
+                        routeFailures = 0
+                    } else {
+                        routeFailures++
+                        log(ConnectionLogLevel.WARNING, "Route check failed ($routeFailures of 2): $error")
+                        if (routeFailures >= 2) {
+                            scheduleReconnect("The SSH tunnel stopped passing data ($error).")
+                            return
+                        }
+                    }
+                }
             }
             if (shouldRun.get()) {
                 val elapsed = if (connectedAtMillis > 0) {

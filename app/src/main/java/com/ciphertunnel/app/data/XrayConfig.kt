@@ -7,7 +7,11 @@ package com.ciphertunnel.app.data
 object XrayConfig {
     data class Result(val json: String?, val error: String?)
 
-    fun build(link: V2RayLink): Result {
+    /**
+     * [checkSocksPort]: when set, adds a loopback SOCKS inbound that goes through the same proxy outbound.
+     * The app uses it to test that the server really answers before it reports "Connected".
+     */
+    fun build(link: V2RayLink, checkSocksPort: Int? = null): Result {
         if (link.transport != "tcp" && link.transport != "ws") {
             return Result(null, "Transport '${link.transport}' is not supported yet. Use TCP or WebSocket.")
         }
@@ -87,11 +91,20 @@ object XrayConfig {
             ""
         }
 
+        // MTU must match VpnService.Builder.setMtu(1400); a mismatch causes stalled large transfers.
+        val checkInbound = if (checkSocksPort != null) {
+            ""","{"tag":"check-in","listen":"127.0.0.1","port":$checkSocksPort,"protocol":"socks",""" +
+                """"settings":{"auth":"noauth","udp":false}}"""
+        } else {
+            ""
+        }
+        val inboundTags = if (checkSocksPort != null) "\"tun-in\",\"check-in\"" else "\"tun-in\""
+
         val json = """{"log":{"loglevel":"warning"},""" +
-            """"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0","MTU":1500}}],""" +
+            """"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0","MTU":1400}}$checkInbound],""" +
             """"outbounds":[{"tag":"proxy","protocol":"$protocol","settings":$settings,""" +
             """"streamSettings":{"network":"${link.transport}"$tls$ws$sockopt}}$fragmentOutbound],""" +
-            """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["tun-in"],"outboundTag":"proxy"}]}}"""
+            """"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":[$inboundTags],"outboundTag":"proxy"}]}}"""
         return Result(json, null)
     }
 
